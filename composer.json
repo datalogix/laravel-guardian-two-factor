@@ -1,0 +1,79 @@
+{
+    "name": "datalogix/laravel-guardian-two-factor",
+    "description": "Two-factor authentication for Laravel Guardian: authenticator apps, e-mail and SMS codes, recovery codes and trusted devices.",
+    "keywords": [
+        "laravel",
+        "authentication",
+        "guardian",
+        "two-factor",
+        "2fa",
+        "totp",
+        "security"
+    ],
+    "homepage": "https://github.com/datalogix/laravel-guardian-two-factor",
+    "license": "MIT",
+    "type": "library",
+    "authors": [
+        {
+            "name": "Ricardo Gobbo de Souza",
+            "email": "ricardogobbosouza@yahoo.com.br"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "bacon/bacon-qr-code": "^3.0",
+        "datalogix/laravel-guardian": "@dev",
+        "datalogix/laravel-guardian-plugin-kit": "@dev",
+        "laravel/framework": "^12.0|^13.0",
+        "pragmarx/google2fa": "^9.0"
+    },
+    "require-dev": {
+        "inertiajs/inertia-laravel": "^2.0|^3.0",
+        "laravel/pint": "^1.30",
+        "livewire/livewire": "^4.4",
+        "orchestra/testbench": "^10.0|^11.0",
+        "phpunit/phpunit": "^11.5|^12.0|^13.0"
+    },
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../laravel-guardian",
+            "options": {
+                "symlink": true
+            }
+        },
+        {
+            "type": "path",
+            "url": "../laravel-guardian-plugin-kit",
+            "options": {
+                "symlink": true
+            }
+        }
+    ],
+    "autoload": {
+        "psr-4": {
+            "Datalogix\\GuardianTwoFactor\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Datalogix\\GuardianTwoFactor\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "lint": "vendor/bin/pint",
+        "test": "vendor/bin/phpunit"
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Datalogix\\GuardianTwoFactor\\TwoFactorServiceProvider"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}
