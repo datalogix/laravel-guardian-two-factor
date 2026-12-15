@@ -61,6 +61,10 @@
             }
         },
         {
+            "type": "vcs",
+            "url": "https://github.com/datalogix/laravel-guardian-devices"
+        },
+        {
             "type": "path",
             "url": "../{tallkit}",
             "options": {
