@@ -7,7 +7,7 @@
 - `method`: `totp` (default), `email` or `sms` (`TwoFactorMethod`). SMS goes through `laravel/vonage-notification-channel` when installed, or `sendSmsCodeUsing`; `phoneCountryCode` (or `GUARDIAN_TWO_FACTOR_PHONE_COUNTRY_CODE`) takes numbers typed without it.
 - `requireSetupOnLogin: true` (or `requireWhen`, with `gracePeriodDays`) forces the setup; `rememberOnDevice: true` (with `rememberForDays`) trusts a browser.
 - Users turn it on at `/two-factor/setup` (`TwoFactorPlugin::get()->getTwoFactorSetupUrl()`). The application's own logged-in routes get the required setup with Guardian's `getAuthenticatedMiddleware()`, or alone with `TwoFactorPlugin::get()->getTwoFactorSetupMiddleware()` (`null` without the setup page).
-- Options of the pages are prefixed `twoFactorChallenge*` and `twoFactorSetup*` (like `twoFactorChallengeMaxAttempts`). Config: `guardian-two-factor-config` tag; see https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins/two-factor.md for limits, events and the user contracts.
+- Options of the pages are prefixed `twoFactorChallenge*` and `twoFactorSetup*` (like `twoFactorChallengeMaxAttempts`). Config: `guardian-two-factor-config` tag; see https://github.com/datalogix/laravel-guardian-two-factor/blob/main/docs/two-factor.md for limits, events and the user contracts.
 
 @verbatim
 ```php

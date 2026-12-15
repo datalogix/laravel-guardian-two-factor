@@ -6,7 +6,7 @@
 composer require datalogix/laravel-guardian-two-factor
 ```
 
-Installation, options and pages: **[docs](https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins/two-factor.md)**
+Installation, options and pages: **[docs](docs/two-factor.md)**
 
 ## Testing
 
