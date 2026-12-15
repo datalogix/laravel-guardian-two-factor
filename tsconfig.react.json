@@ -1,9 +1,15 @@
 {
-    "extends": "./tsconfig.json",
+    "extends": "./tsconfig.base.json",
     "compilerOptions": {
         "jsx": "react-jsx",
-        // Published next to the pages of Guardian, they import its components as siblings.
-        "rootDirs": ["resources/js/react", "vendor/datalogix/laravel-guardian/src/Framework/Inertia/resources/js/react"]
+        // Published next to the pages of Guardian, they import its components as siblings, and those its shared
+        // helpers, published into the same folder.
+        "rootDirs": [
+            "resources/js/react",
+            "vendor/datalogix/laravel-guardian/src/Framework/Inertia/resources/js/react",
+            "vendor/datalogix/laravel-guardian/src/Framework/Inertia/resources/js/react/components",
+            "vendor/datalogix/laravel-guardian/src/Framework/Inertia/resources/js/shared"
+        ]
     },
     "include": [
         "resources/js/react/**/*.ts",

@@ -2,354 +2,337 @@
 
 namespace Datalogix\GuardianTwoFactor\Tests\Feature;
 
+use Datalogix\Guardian\Exceptions\TableConfigurationException;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\FortressRegistry;
 use Datalogix\Guardian\Guardian;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\Admin;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\OtherConnectionAdmin;
+use Datalogix\Guardian\Testing\Fixtures\Admin;
+use Datalogix\Guardian\Testing\Fixtures\OtherConnectionAdmin;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\Totp;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TrustedDevices;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorChallengeVerifier;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
 use Datalogix\GuardianTwoFactor\Tests\Fixtures\SecretManagingAdmin;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use PragmaRX\Google2FA\Google2FA;
-use RuntimeException;
 
-class ConfigTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))];
+use function Orchestra\Testbench\Pest\defineEnvironment;
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))]);
+});
+
+test('the tables can be renamed', function () {
+    // An application has one set of tables, and index names are database-wide.
+    Schema::drop('guardian_two_factor_trusted_devices');
+
+    config(['guardian-two-factor.tables.trusted_devices' => 'guardian_trusted_devices']);
+
+    [, $trustedDevices] = $this->packageMigrationPaths();
+    (require $trustedDevices)->up();
+
+    expect(Schema::hasTable('guardian_trusted_devices'))->toBeTrue();
+
+    $issued = app(TrustedDevices::class)->issue(Guardian::getCurrentOrDefaultFortress(), $this->createUser());
+
+    $this->assertDatabaseHas('guardian_trusted_devices', ['id' => $issued['id']]);
+
+    (require $trustedDevices)->down();
+
+    expect(Schema::hasTable('guardian_trusted_devices'))->toBeFalse();
+});
+
+test('the two-factor columns are added to every configured users table', function () {
+    Schema::create('admins', function ($table) {
+        $table->id();
+        $table->string('email');
+    });
+
+    config(['guardian.tables.users' => ['users', 'admins']]);
+
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->up();
+
+    $columns = ['two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at'];
+
+    expect(Schema::hasColumns('admins', $columns))->toBeTrue();
+    expect(Schema::hasColumns('users', $columns))->toBeTrue();
+
+    $migration->down();
+
+    foreach ($columns as $column) {
+        $this->assertSame(! $this->dropsColumnsOnRollback(), Schema::hasColumn('admins', $column), "admins.{$column}");
+        $this->assertSame(! $this->dropsColumnsOnRollback(), Schema::hasColumn('users', $column), "users.{$column}");
     }
+});
 
-    public function test_the_tables_can_be_renamed(): void
-    {
-        // An application has one set of tables, and index names are database-wide.
-        Schema::drop('two_factor_trusted_devices');
+test('a missing users table stops the migration before changing any table', function () {
+    Schema::create('admins', function ($table) {
+        $table->id();
+    });
 
-        config(['guardian-two-factor.table' => 'guardian_trusted_devices']);
+    config(['guardian.tables.users' => ['admins', 'missing_table']]);
 
-        [, $trustedDevices] = $this->packageMigrationPaths();
-        (require $trustedDevices)->up();
+    $migration = require $this->packageMigrationPaths()[0];
 
-        $this->assertTrue(Schema::hasTable('guardian_trusted_devices'));
-
-        $issued = app(TrustedDevices::class)->issue(Guardian::getCurrentOrDefaultFortress(), $this->createUser());
-
-        $this->assertDatabaseHas('guardian_trusted_devices', ['id' => $issued['id']]);
-
-        (require $trustedDevices)->down();
-
-        $this->assertFalse(Schema::hasTable('guardian_trusted_devices'));
-    }
-
-    public function test_the_two_factor_columns_are_added_to_every_configured_users_table(): void
-    {
-        Schema::create('admins', function ($table) {
-            $table->id();
-            $table->string('email');
-        });
-
-        config(['guardian.tables.users' => ['users', 'admins']]);
-
-        $migration = require $this->packageMigrationPaths()[0];
+    try {
         $migration->up();
-
-        $columns = ['two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at'];
-
-        $this->assertTrue(Schema::hasColumns('admins', $columns));
-        $this->assertTrue(Schema::hasColumns('users', $columns));
-
-        $migration->down();
-
-        foreach ($columns as $column) {
-            $this->assertFalse(Schema::hasColumn('admins', $column), "admins.{$column}");
-            $this->assertFalse(Schema::hasColumn('users', $column), "users.{$column}");
-        }
+        $this->fail('The migration ran with a missing users table.');
+    } catch (TableConfigurationException $exception) {
+        expect($exception->getMessage())->toContain('The users table [missing_table], of `guardian.tables.users`, does not exist');
     }
 
-    public function test_a_missing_users_table_stops_the_migration_before_changing_any_table(): void
-    {
-        Schema::create('admins', function ($table) {
-            $table->id();
-        });
+    expect(Schema::hasColumn('admins', 'two_factor_secret'))->toBeFalse();
 
-        config(['guardian.tables.users' => ['admins', 'missing_table']]);
+    // Rolling back skips the table that is not there.
+    $migration->down();
+});
 
-        $migration = require $this->packageMigrationPaths()[0];
+test('a pretended migration lists the changes without checking the tables', function () {
+    $migration = require $this->packageMigrationPaths()[0];
+    // Not by rolling back: SQLite keeps no column comments, so the columns would stay.
+    Schema::table('users', fn ($table) => $table->dropColumn(['two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at', 'two_factor_phone']));
 
-        try {
-            $migration->up();
-            $this->fail('The migration ran with a missing users table.');
-        } catch (RuntimeException $exception) {
-            $this->assertStringContainsString('[missing_table] table of guardian.tables.users does not exist', $exception->getMessage());
-        }
+    $queries = DB::connection()->pretend(fn () => $migration->up());
 
-        $this->assertFalse(Schema::hasColumn('admins', 'two_factor_secret'));
+    $alters = array_filter(array_column($queries, 'query'), fn (string $query): bool => str_starts_with($query, 'alter table'));
 
-        // Rolling back skips the table that is not there.
-        $migration->down();
+    expect(implode("\n", $alters))->toContain('two_factor_secret');
+    expect(Schema::hasColumn('users', 'two_factor_secret'))->toBeFalse();
+});
+
+test('a users model class puts the two-factor columns on its own connection', function () {
+    config(['database.connections.admins' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
+
+    Schema::connection('admins')->create('admins', function ($table) {
+        $table->id();
+    });
+
+    // A table with the same name on the default connection must be left alone.
+    Schema::create('admins', function ($table) {
+        $table->id();
+    });
+
+    config(['guardian.tables.users' => ['users', OtherConnectionAdmin::class]]);
+
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->up();
+
+    $columns = ['two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at'];
+
+    expect(Schema::connection('admins')->hasColumns('admins', $columns))->toBeTrue();
+    expect(Schema::hasColumn('admins', 'two_factor_secret'))->toBeFalse();
+
+    $migration->down();
+
+    expect(Schema::connection('admins')->hasColumn('admins', 'two_factor_secret'))->toBe(! $this->dropsColumnsOnRollback('admins'));
+    expect(Schema::hasColumn('users', 'two_factor_secret'))->toBe(! $this->dropsColumnsOnRollback());
+});
+
+test('without configured users tables the models of the two-factor fortresses get the columns', function () {
+    $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
+    $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
+
+    Schema::create('admins', function ($table) {
+        $table->id();
+    });
+
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->basic()->plugin(TwoFactorPlugin::make()));
+    $registry->register(Fortress::make()->admin()->guard('admin')->plugin(TwoFactorPlugin::make()));
+    $this->app->instance(FortressRegistry::class, $registry);
+
+    config(['guardian.tables.users' => null]);
+
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->down();
+    $migration->up();
+
+    $columns = ['two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at'];
+
+    expect(Schema::hasColumns('users', $columns))->toBeTrue();
+    expect(Schema::hasColumns('admins', $columns))->toBeTrue();
+
+    $migration->down();
+
+    expect(Schema::hasColumn('users', 'two_factor_secret'))->toBe(! $this->dropsColumnsOnRollback());
+    expect(Schema::hasColumn('admins', 'two_factor_secret'))->toBe(! $this->dropsColumnsOnRollback());
+});
+
+test('without configured users tables a fortress without two-factor leaves its table alone', function () {
+    $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
+    $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
+
+    Schema::create('admins', function ($table) {
+        $table->id();
+    });
+
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->basic()->plugin(TwoFactorPlugin::make()));
+    $registry->register(Fortress::make()->admin()->guard('admin'));
+    $this->app->instance(FortressRegistry::class, $registry);
+
+    config(['guardian.tables.users' => null]);
+
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->down();
+    $migration->up();
+
+    expect(Schema::hasColumn('users', 'two_factor_secret'))->toBeTrue();
+    expect(Schema::hasColumn('admins', 'two_factor_secret'))->toBeFalse();
+});
+
+test('without configured users tables or an eloquent provider the users table gets the columns', function () {
+    $this->app['config']->set('auth.providers.database_users', ['driver' => 'database', 'table' => 'users']);
+    $this->app['config']->set('auth.guards.database', ['driver' => 'session', 'provider' => 'database_users']);
+
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->basic()->guard('database')->plugin(TwoFactorPlugin::make()));
+    $this->app->instance(FortressRegistry::class, $registry);
+
+    config(['guardian.tables.users' => null]);
+
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->down();
+    $migration->up();
+
+    expect(Schema::hasColumn('users', 'two_factor_secret'))->toBeTrue();
+});
+
+test('a missing table of a fortress model names the fortress', function () {
+    $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
+    $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
+
+    $registry = new FortressRegistry;
+    $registry->register(Fortress::make()->admin()->guard('admin')->plugin(TwoFactorPlugin::make()));
+    $this->app->instance(FortressRegistry::class, $registry);
+
+    config(['guardian.tables.users' => null]);
+
+    $this->expectException(TableConfigurationException::class);
+    $this->expectExceptionMessage('The users table [admins], of the model ['.Admin::class.'] of the fortress [admin], does not exist');
+
+    (require $this->packageMigrationPaths()[0])->up();
+});
+
+test('the TOTP issuer can be configured', function () {
+    config(['guardian-two-factor.totp_issuer' => 'Acme Admin']);
+
+    $uri = app(Totp::class)->makeOtpAuthUri(app(Totp::class)->generateSecret(), 'user@example.com');
+
+    expect($uri)->toContain(rawurlencode('Acme Admin'));
+    expect($uri)->not->toContain(rawurlencode(config('app.name')));
+});
+
+test('an empty TOTP issuer falls back to the app name', function () {
+    config(['guardian-two-factor.totp_issuer' => '']);
+
+    $uri = app(Totp::class)->makeOtpAuthUri(app(Totp::class)->generateSecret(), 'user@example.com');
+
+    expect($uri)->toContain(rawurlencode(config('app.name')));
+});
+
+test('the security counters use the configured cache store', function () {
+    config([
+        'cache.stores.guardian' => ['driver' => 'array'],
+        'guardian.cache_store' => 'guardian',
+    ]);
+
+    $fortress = Guardian::getCurrentOrDefaultFortress();
+    $secret = app(Totp::class)->generateSecret();
+    $user = $this->createUser();
+    app(TwoFactorUser::class)->saveTwoFactorSecret($user, $fortress, $secret);
+
+    $code = app(Google2FA::class)->getCurrentOtp($secret);
+
+    expect(app(TwoFactorChallengeVerifier::class)->verify($user->fresh(), $fortress, $code)->isValid())->toBeTrue();
+
+    $lastUsed = app(TwoFactorChallengeVerifier::class)->replayCacheKey($user, $secret);
+
+    expect(Cache::store('guardian')->get($lastUsed))->not->toBeNull();
+    expect(Cache::store()->get($lastUsed))->toBeNull();
+});
+
+test('guardians tables can live on another connection', function () {
+    config([
+        'database.connections.guardian' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
+        'guardian.database_connection' => 'guardian',
+    ]);
+
+    [, $trustedDevices] = $this->packageMigrationPaths();
+    (require $trustedDevices)->up();
+
+    expect(Schema::connection('guardian')->hasTable('guardian_two_factor_trusted_devices'))->toBeTrue();
+
+    $issued = app(TrustedDevices::class)->issue(Guardian::getCurrentOrDefaultFortress(), $this->createUser());
+
+    expect(DB::connection('guardian')->table('guardian_two_factor_trusted_devices')->where('id', $issued['id'])->count())->toBe(1);
+    $this->assertDatabaseCount('guardian_two_factor_trusted_devices', 0);
+
+    (require $trustedDevices)->down();
+
+    expect(Schema::connection('guardian')->hasTable('guardian_two_factor_trusted_devices'))->toBeFalse();
+    expect(Schema::hasTable('guardian_two_factor_trusted_devices'))->toBeTrue();
+});
+
+test('the two-factor columns can be renamed', function () {
+    config(['guardian-two-factor.columns' => [
+        'secret' => 'guardian_two_factor_secret',
+        'recovery_codes' => 'guardian_two_factor_recovery_codes',
+        'confirmed_at' => 'guardian_two_factor_confirmed_at',
+    ]]);
+
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->up();
+
+    $columns = ['guardian_two_factor_secret', 'guardian_two_factor_recovery_codes', 'guardian_two_factor_confirmed_at'];
+
+    expect(Schema::hasColumns('users', $columns))->toBeTrue();
+
+    $fortress = Guardian::getCurrentOrDefaultFortress();
+    $twoFactorUser = app(TwoFactorUser::class);
+    $user = $this->createUser();
+
+    $twoFactorUser->saveTwoFactorSecret($user, $fortress, 'a-secret');
+    $twoFactorUser->saveTwoFactorRecoveryCodes($user, $fortress, ['recovery-code-1']);
+
+    $row = DB::table('users')->find($user->getKey());
+
+    expect($row->guardian_two_factor_secret)->not->toBeNull();
+    expect($row->guardian_two_factor_recovery_codes)->not->toBeNull();
+    expect($row->guardian_two_factor_confirmed_at)->not->toBeNull();
+    expect($row->two_factor_secret)->toBeNull();
+    expect($row->two_factor_recovery_codes)->toBeNull();
+
+    $user = $user->fresh();
+
+    expect($twoFactorUser->getTwoFactorSecret($user, $fortress))->toBe('a-secret');
+    expect($twoFactorUser->hasTwoFactorEnabled($user, $fortress))->toBeTrue();
+    expect($twoFactorUser->consumeTwoFactorRecoveryCode($user, $fortress, 'recovery-code-1'))->toBeTrue();
+
+    $migration->down();
+
+    foreach ($columns as $column) {
+        $this->assertSame(! $this->dropsColumnsOnRollback(), Schema::hasColumn('users', $column), "users.{$column}");
     }
 
-    public function test_a_pretended_migration_lists_the_changes_without_checking_the_tables(): void
-    {
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->down();
+    expect(Schema::hasColumn('users', 'two_factor_secret'))->toBeTrue();
+});
 
-        $queries = DB::connection()->pretend(fn () => $migration->up());
+test('a model that keeps its secret itself gets no secret column', function () {
+    Schema::create('secret_managing_admins', fn ($table) => $table->id());
+    config(['guardian.tables.users' => [SecretManagingAdmin::class]]);
 
-        $alters = array_filter(array_column($queries, 'query'), fn (string $query): bool => str_starts_with($query, 'alter table'));
+    $migration = require $this->packageMigrationPaths()[0];
+    $migration->up();
 
-        $this->assertStringContainsString('two_factor_secret', implode("\n", $alters));
-        $this->assertFalse(Schema::hasColumn('users', 'two_factor_secret'));
-    }
+    expect(Schema::hasColumn('secret_managing_admins', 'two_factor_secret'))->toBeFalse();
+    expect(Schema::hasColumns('secret_managing_admins', ['two_factor_recovery_codes', 'two_factor_confirmed_at']))->toBeTrue();
 
-    public function test_a_users_model_class_puts_the_two_factor_columns_on_its_own_connection(): void
-    {
-        config(['database.connections.admins' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
+    $migration->down();
 
-        Schema::connection('admins')->create('admins', function ($table) {
-            $table->id();
-        });
-
-        // A table with the same name on the default connection must be left alone.
-        Schema::create('admins', function ($table) {
-            $table->id();
-        });
-
-        config(['guardian.tables.users' => ['users', OtherConnectionAdmin::class]]);
-
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->up();
-
-        $columns = ['two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at'];
-
-        $this->assertTrue(Schema::connection('admins')->hasColumns('admins', $columns));
-        $this->assertFalse(Schema::hasColumn('admins', 'two_factor_secret'));
-
-        $migration->down();
-
-        $this->assertFalse(Schema::connection('admins')->hasColumn('admins', 'two_factor_secret'));
-        $this->assertFalse(Schema::hasColumn('users', 'two_factor_secret'));
-    }
-
-    public function test_without_configured_users_tables_the_models_of_the_two_factor_fortresses_get_the_columns(): void
-    {
-        $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
-        $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
-
-        Schema::create('admins', function ($table) {
-            $table->id();
-        });
-
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->basic()->plugin(TwoFactorPlugin::make()));
-        $registry->register(Fortress::make()->admin()->guard('admin')->plugin(TwoFactorPlugin::make()));
-        $this->app->instance(FortressRegistry::class, $registry);
-
-        config(['guardian.tables.users' => null]);
-
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->down();
-        $migration->up();
-
-        $columns = ['two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at'];
-
-        $this->assertTrue(Schema::hasColumns('users', $columns));
-        $this->assertTrue(Schema::hasColumns('admins', $columns));
-
-        $migration->down();
-
-        $this->assertFalse(Schema::hasColumn('users', 'two_factor_secret'));
-        $this->assertFalse(Schema::hasColumn('admins', 'two_factor_secret'));
-    }
-
-    public function test_without_configured_users_tables_a_fortress_without_two_factor_leaves_its_table_alone(): void
-    {
-        $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
-        $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
-
-        Schema::create('admins', function ($table) {
-            $table->id();
-        });
-
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->basic()->plugin(TwoFactorPlugin::make()));
-        $registry->register(Fortress::make()->admin()->guard('admin'));
-        $this->app->instance(FortressRegistry::class, $registry);
-
-        config(['guardian.tables.users' => null]);
-
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->down();
-        $migration->up();
-
-        $this->assertTrue(Schema::hasColumn('users', 'two_factor_secret'));
-        $this->assertFalse(Schema::hasColumn('admins', 'two_factor_secret'));
-    }
-
-    public function test_without_configured_users_tables_or_an_eloquent_provider_the_users_table_gets_the_columns(): void
-    {
-        $this->app['config']->set('auth.providers.database_users', ['driver' => 'database', 'table' => 'users']);
-        $this->app['config']->set('auth.guards.database', ['driver' => 'session', 'provider' => 'database_users']);
-
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->basic()->guard('database')->plugin(TwoFactorPlugin::make()));
-        $this->app->instance(FortressRegistry::class, $registry);
-
-        config(['guardian.tables.users' => null]);
-
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->down();
-        $migration->up();
-
-        $this->assertTrue(Schema::hasColumn('users', 'two_factor_secret'));
-    }
-
-    public function test_a_missing_table_of_a_fortress_model_names_the_fortress(): void
-    {
-        $this->app['config']->set('auth.providers.admins', ['driver' => 'eloquent', 'model' => Admin::class]);
-        $this->app['config']->set('auth.guards.admin', ['driver' => 'session', 'provider' => 'admins']);
-
-        $registry = new FortressRegistry;
-        $registry->register(Fortress::make()->admin()->guard('admin')->plugin(TwoFactorPlugin::make()));
-        $this->app->instance(FortressRegistry::class, $registry);
-
-        config(['guardian.tables.users' => null]);
-
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('The [admins] table of the model ['.Admin::class.'] of the [admin] fortress does not exist.');
-
-        (require $this->packageMigrationPaths()[0])->up();
-    }
-
-    public function test_the_totp_issuer_can_be_configured(): void
-    {
-        config(['guardian-two-factor.totp_issuer' => 'Acme Admin']);
-
-        $uri = app(Totp::class)->makeOtpAuthUri(app(Totp::class)->generateSecret(), 'user@example.com');
-
-        $this->assertStringContainsString(rawurlencode('Acme Admin'), $uri);
-        $this->assertStringNotContainsString(rawurlencode(config('app.name')), $uri);
-    }
-
-    public function test_an_empty_totp_issuer_falls_back_to_the_app_name(): void
-    {
-        config(['guardian-two-factor.totp_issuer' => '']);
-
-        $uri = app(Totp::class)->makeOtpAuthUri(app(Totp::class)->generateSecret(), 'user@example.com');
-
-        $this->assertStringContainsString(rawurlencode(config('app.name')), $uri);
-    }
-
-    public function test_the_security_counters_use_the_configured_cache_store(): void
-    {
-        config([
-            'cache.stores.guardian' => ['driver' => 'array'],
-            'guardian.cache_store' => 'guardian',
-        ]);
-
-        $fortress = Guardian::getCurrentOrDefaultFortress();
-        $secret = app(Totp::class)->generateSecret();
-        $user = $this->createUser();
-        app(TwoFactorUser::class)->saveTwoFactorSecret($user, $fortress, $secret);
-
-        $code = app(Google2FA::class)->getCurrentOtp($secret);
-
-        $this->assertTrue(app(TwoFactorChallengeVerifier::class)->verify($user->fresh(), $fortress, $code)->isValid());
-
-        $lastUsed = app(TwoFactorChallengeVerifier::class)->replayCacheKey($user, $secret);
-
-        $this->assertNotNull(Cache::store('guardian')->get($lastUsed));
-        $this->assertNull(Cache::store()->get($lastUsed));
-    }
-
-    public function test_guardians_tables_can_live_on_another_connection(): void
-    {
-        config([
-            'database.connections.guardian' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
-            'guardian.database_connection' => 'guardian',
-        ]);
-
-        [, $trustedDevices] = $this->packageMigrationPaths();
-        (require $trustedDevices)->up();
-
-        $this->assertTrue(Schema::connection('guardian')->hasTable('two_factor_trusted_devices'));
-
-        $issued = app(TrustedDevices::class)->issue(Guardian::getCurrentOrDefaultFortress(), $this->createUser());
-
-        $this->assertSame(1, DB::connection('guardian')->table('two_factor_trusted_devices')->where('id', $issued['id'])->count());
-        $this->assertDatabaseCount('two_factor_trusted_devices', 0);
-
-        (require $trustedDevices)->down();
-
-        $this->assertFalse(Schema::connection('guardian')->hasTable('two_factor_trusted_devices'));
-        $this->assertTrue(Schema::hasTable('two_factor_trusted_devices'));
-    }
-
-    public function test_the_two_factor_columns_can_be_renamed(): void
-    {
-        config(['guardian-two-factor.columns' => [
-            'secret' => 'guardian_two_factor_secret',
-            'recovery_codes' => 'guardian_two_factor_recovery_codes',
-            'confirmed_at' => 'guardian_two_factor_confirmed_at',
-        ]]);
-
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->up();
-
-        $columns = ['guardian_two_factor_secret', 'guardian_two_factor_recovery_codes', 'guardian_two_factor_confirmed_at'];
-
-        $this->assertTrue(Schema::hasColumns('users', $columns));
-
-        $fortress = Guardian::getCurrentOrDefaultFortress();
-        $twoFactorUser = app(TwoFactorUser::class);
-        $user = $this->createUser();
-
-        $twoFactorUser->saveTwoFactorSecret($user, $fortress, 'a-secret');
-        $twoFactorUser->saveTwoFactorRecoveryCodes($user, $fortress, ['recovery-code-1']);
-
-        $row = DB::table('users')->find($user->getKey());
-
-        $this->assertNotNull($row->guardian_two_factor_secret);
-        $this->assertNotNull($row->guardian_two_factor_recovery_codes);
-        $this->assertNotNull($row->guardian_two_factor_confirmed_at);
-        $this->assertNull($row->two_factor_secret);
-        $this->assertNull($row->two_factor_recovery_codes);
-
-        $user = $user->fresh();
-
-        $this->assertSame('a-secret', $twoFactorUser->getTwoFactorSecret($user, $fortress));
-        $this->assertTrue($twoFactorUser->hasTwoFactorEnabled($user, $fortress));
-        $this->assertTrue($twoFactorUser->consumeTwoFactorRecoveryCode($user, $fortress, 'recovery-code-1'));
-
-        $migration->down();
-
-        foreach ($columns as $column) {
-            $this->assertFalse(Schema::hasColumn('users', $column), "users.{$column}");
-        }
-
-        $this->assertTrue(Schema::hasColumn('users', 'two_factor_secret'));
-    }
-
-    public function test_a_model_that_keeps_its_secret_itself_gets_no_secret_column(): void
-    {
-        Schema::create('secret_managing_admins', fn ($table) => $table->id());
-        config(['guardian.tables.users' => [SecretManagingAdmin::class]]);
-
-        $migration = require $this->packageMigrationPaths()[0];
-        $migration->up();
-
-        $this->assertFalse(Schema::hasColumn('secret_managing_admins', 'two_factor_secret'));
-        $this->assertTrue(Schema::hasColumns('secret_managing_admins', ['two_factor_recovery_codes', 'two_factor_confirmed_at']));
-
-        $migration->down();
-
-        $this->assertSame(['id'], Schema::getColumnListing('secret_managing_admins'));
-    }
-}
+    expect(Schema::getColumnListing('secret_managing_admins'))->toBe($this->dropsColumnsOnRollback() ? ['id'] : ['id', 'two_factor_recovery_codes', 'two_factor_confirmed_at', 'two_factor_phone']);
+});

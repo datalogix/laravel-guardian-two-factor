@@ -10,7 +10,9 @@ use Datalogix\GuardianTwoFactor\Contracts\TwoFactorRecoveryCodeAuthenticatable;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorSecretDecryptionException;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
@@ -23,13 +25,18 @@ class TwoFactorUser
     /**
      * Only the columns found: a worker that started before the migration ran must look again,
      * or two-factor would stay off for it. Those missing are cached by the scoped instance.
+     *
+     * @var array<string, true>
      */
     protected static array $columnCache = [];
 
+    /** @var array<string, true> */
     protected array $missingColumnCache = [];
 
+    /** @var array<string, array{method: TwoFactorMethod, secret: ?string}> */
     protected array $resolvedSecretCache = [];
 
+    /** @var array<string, array<mixed>> */
     protected array $rawRecoveryCodesCache = [];
 
     protected string $recoveryCodeHashPrefix = 'sha256:';
@@ -44,7 +51,7 @@ class TwoFactorUser
 
         $secret = $this->getTwoFactorSecret($user, $fortress);
 
-        if (! filled($secret)) {
+        if (blank($secret)) {
             return false;
         }
 
@@ -52,7 +59,7 @@ class TwoFactorUser
             return true;
         }
 
-        return $this->getTwoFactorConfirmedAt($user) !== null;
+        return $this->getTwoFactorConfirmedAt($user) instanceof Carbon;
     }
 
     public function getTwoFactorConfirmedAt(mixed $user): ?Carbon
@@ -84,6 +91,9 @@ class TwoFactorUser
         return $this->resolveStoredSecret($user, $fortress)['method'];
     }
 
+    /**
+     * @return array{method: TwoFactorMethod, secret: ?string}
+     */
     protected function resolveStoredSecret(mixed $user, Fortress $fortress): array
     {
         if (! is_object($user)) {
@@ -106,6 +116,9 @@ class TwoFactorUser
         return spl_object_id($user).'|'.$fortress->getId();
     }
 
+    /**
+     * @return array{method: TwoFactorMethod, secret: ?string}
+     */
     protected function buildStoredSecretParts(?string $stored): array
     {
         if (! is_string($stored) || blank($stored)) {
@@ -147,6 +160,9 @@ class TwoFactorUser
         }
     }
 
+    /**
+     * @return array{method: TwoFactorMethod, secret: string}
+     */
     protected function parseStoredSecret(string $stored): array
     {
         $parts = explode($this->secretMethodSeparator, $stored, 2);
@@ -218,6 +234,9 @@ class TwoFactorUser
         return $this->canUseContractOrColumn($user, CanManageTwoFactorRecoveryCodes::class, $this->getRecoveryCodesColumn());
     }
 
+    /**
+     * @param  array<string>  $codes
+     */
     public function saveTwoFactorRecoveryCodes(mixed $user, Fortress $fortress, array $codes): bool
     {
         return $this->persistTwoFactorRecoveryCodes($user, $fortress, $codes);
@@ -256,12 +275,19 @@ class TwoFactorUser
      */
     protected function consumeContractRecoveryCodeWithLock(mixed $user, Fortress $fortress, string $normalizedCandidate): bool
     {
-        $consume = function () use ($user, $fortress, $normalizedCandidate) {
-            // Read again under the lock: the copy cached before it may hold a code used meanwhile.
-            $this->forgetRawRecoveryCodesCache($user, $fortress);
+        $consume = function () use ($user, $fortress, $normalizedCandidate): bool {
+            // Read again under the lock: the model loaded before it, and the codes cached from it, may hold a code
+            // another request used meanwhile.
+            $current = $user instanceof Model ? $user->fresh() : $user;
+
+            if ($current === null) {
+                return false;
+            }
+
+            $this->forgetRawRecoveryCodesCache($current, $fortress);
 
             $remaining = $this->extractRemainingRecoveryCodes(
-                $this->getStoredTwoFactorRecoveryCodes($user, $fortress),
+                $this->getStoredTwoFactorRecoveryCodes($current, $fortress),
                 $normalizedCandidate,
             );
 
@@ -269,7 +295,7 @@ class TwoFactorUser
                 return false;
             }
 
-            return $this->persistTwoFactorRecoveryCodes($user, $fortress, $remaining);
+            return $this->persistTwoFactorRecoveryCodes($current, $fortress, $remaining);
         };
 
         if (! $user instanceof Authenticatable) {
@@ -277,7 +303,10 @@ class TwoFactorUser
         }
 
         try {
-            return Cache::store(config('guardian.cache_store'))->lock('guardian.'.$fortress->getId().'.2fa-recovery.'.$user::class.'.'.$user->getAuthIdentifier(), 10)->block(5, $consume);
+            /** @var Repository&LockProvider $cache */
+            $cache = Cache::store(config('guardian.cache_store'));
+
+            return $cache->lock('guardian.'.$fortress->getId().'.2fa-recovery.'.$user::class.'.'.$user->getAuthIdentifier(), 10)->block(5, $consume);
         } catch (LockTimeoutException) {
             return false;
         }
@@ -286,7 +315,7 @@ class TwoFactorUser
     protected function consumeStoredRecoveryCodeWithLock(Model $user, Fortress $fortress, string $normalizedCandidate): bool
     {
         // The lock only holds inside a transaction of the connection of the user.
-        return $user->getConnection()->transaction(function () use ($user, $fortress, $normalizedCandidate) {
+        return $user->getConnection()->transaction(function () use ($user, $fortress, $normalizedCandidate): bool {
             $locked = $user->newQuery()->lockForUpdate()->find($user->getKey());
 
             if (! $locked) {
@@ -304,7 +333,7 @@ class TwoFactorUser
             }
 
             $locked->forceFill([
-                $this->getRecoveryCodesColumn() => json_encode(array_values($remaining)),
+                $this->getRecoveryCodesColumn() => json_encode($remaining),
             ])->save();
 
             $this->forgetRawRecoveryCodesCache($user, $fortress);
@@ -313,6 +342,10 @@ class TwoFactorUser
         });
     }
 
+    /**
+     * @param  list<string>  $available
+     * @return list<string>|null
+     */
     protected function extractRemainingRecoveryCodes(array $available, string $normalizedCandidate): ?array
     {
         $hashedCandidate = $this->hashRecoveryCode($normalizedCandidate);
@@ -332,11 +365,14 @@ class TwoFactorUser
         return $consumed ? $remaining : null;
     }
 
+    /**
+     * @param  array<string>  $codes
+     */
     protected function persistTwoFactorRecoveryCodes(mixed $user, Fortress $fortress, array $codes): bool
     {
         // Hashed wherever they are kept; the codes left after one was used are hashed already.
         $codes = array_map(
-            fn (string $code) => $this->isHashedRecoveryCode($code) ? $code : $this->hashRecoveryCode($code),
+            fn (string $code): string => $this->isHashedRecoveryCode($code) ? $code : $this->hashRecoveryCode($code),
             array_values($codes),
         );
 
@@ -416,6 +452,41 @@ class TwoFactorUser
         return $exists;
     }
 
+    /**
+     * The number SMS codes go to, confirmed on setting two-factor up: none on a model without the column.
+     */
+    public function getTwoFactorPhone(mixed $user): ?string
+    {
+        if (! $user instanceof Model || ! $this->hasColumn($user, $this->getPhoneColumn())) {
+            return null;
+        }
+
+        $phone = $user->getAttribute($this->getPhoneColumn());
+
+        return is_string($phone) && filled($phone) ? $phone : null;
+    }
+
+    public function canStoreTwoFactorPhone(mixed $user): bool
+    {
+        return $user instanceof Model && $this->hasColumn($user, $this->getPhoneColumn());
+    }
+
+    public function saveTwoFactorPhone(mixed $user, ?string $phone): bool
+    {
+        if (! $user instanceof Model || ! $this->hasColumn($user, $this->getPhoneColumn())) {
+            return false;
+        }
+
+        $user->forceFill([$this->getPhoneColumn() => $phone])->save();
+
+        return true;
+    }
+
+    public function getPhoneColumn(): string
+    {
+        return config('guardian-two-factor.columns.phone') ?? 'two_factor_phone';
+    }
+
     public function getSecretColumn(): string
     {
         return config('guardian-two-factor.columns.secret') ?? 'two_factor_secret';
@@ -431,11 +502,17 @@ class TwoFactorUser
         return config('guardian-two-factor.columns.confirmed_at') ?? 'two_factor_confirmed_at';
     }
 
+    /**
+     * @return list<string>
+     */
     protected function getStoredTwoFactorRecoveryCodes(mixed $user, Fortress $fortress): array
     {
         return $this->filterRecoveryCodes($this->rawStoredRecoveryCodes($user, $fortress));
     }
 
+    /**
+     * @return array<mixed>
+     */
     protected function rawStoredRecoveryCodes(mixed $user, Fortress $fortress): array
     {
         if (! is_object($user)) {
@@ -447,6 +524,9 @@ class TwoFactorUser
         return $this->rawRecoveryCodesCache[$cacheKey] ??= $this->resolveRawStoredRecoveryCodes($user, $fortress);
     }
 
+    /**
+     * @return array<mixed>
+     */
     protected function resolveRawStoredRecoveryCodes(mixed $user, Fortress $fortress): array
     {
         if ($user instanceof TwoFactorRecoveryCodeAuthenticatable) {
@@ -460,6 +540,9 @@ class TwoFactorUser
         return $this->decodeStoredRecoveryCodesValue($user->getAttribute($this->getRecoveryCodesColumn()));
     }
 
+    /**
+     * @return array<mixed>
+     */
     protected function decodeStoredRecoveryCodesValue(mixed $value): array
     {
         if (is_array($value)) {
@@ -477,9 +560,13 @@ class TwoFactorUser
         return [];
     }
 
+    /**
+     * @param  array<mixed>  $codes
+     * @return list<string>
+     */
     protected function filterRecoveryCodes(array $codes): array
     {
-        return array_values(array_filter($codes, fn ($code) => is_string($code) && $this->isHashedRecoveryCode($code)));
+        return array_values(array_filter($codes, fn ($code): bool => is_string($code) && $this->isHashedRecoveryCode($code)));
     }
 
     protected function normalizeRecoveryCode(string $code): string

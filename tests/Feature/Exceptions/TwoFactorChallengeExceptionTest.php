@@ -3,28 +3,21 @@
 namespace Datalogix\GuardianTwoFactor\Tests\Feature\Exceptions;
 
 use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorChallengeException;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Illuminate\Validation\ValidationException;
 
-class TwoFactorChallengeExceptionTest extends TestCase
-{
-    public function test_invalid(): void
-    {
-        $exception = TwoFactorChallengeException::invalid();
+test('invalid', function () {
+    $exception = TwoFactorChallengeException::invalid();
 
-        $this->assertInstanceOf(ValidationException::class, $exception);
-        $this->assertSame([__('auth.failed')], $exception->errors()['code']);
-    }
+    expect($exception)->toBeInstanceOf(ValidationException::class);
+    expect($exception->errors()['code'])->toBe([__('auth.failed')]);
+});
 
-    public function test_not_pending(): void
-    {
-        $this->assertSame([__('auth.failed')], TwoFactorChallengeException::notPending()->errors()['code']);
-    }
+test('not pending', function () {
+    expect(TwoFactorChallengeException::notPending()->errors()['code'])->toBe([__('auth.failed')]);
+});
 
-    public function test_rate_limited(): void
-    {
-        $exception = TwoFactorChallengeException::rateLimited(10);
+test('rate limited', function () {
+    $exception = TwoFactorChallengeException::rateLimited(10);
 
-        $this->assertSame([__('auth.throttle', ['seconds' => 10, 'minutes' => 1])], $exception->errors()['code']);
-    }
-}
+    expect($exception->errors()['code'])->toBe([__('auth.throttle', ['seconds' => 10, 'minutes' => 1])]);
+});

@@ -2,80 +2,68 @@
 
 namespace Datalogix\GuardianTwoFactor\Tests\Feature;
 
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
+use Datalogix\Guardian\Exceptions\TableConfigurationException;
 use Illuminate\Support\Facades\Schema;
-use PHPUnit\Framework\Attributes\DataProvider;
-use RuntimeException;
 
-class MigrationsTest extends TestCase
+const TWO_FACTOR_COLUMNS = ['two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at', 'two_factor_phone'];
+
+function migrate(string $direction): void
 {
-    protected const TWO_FACTOR_COLUMNS = ['two_factor_secret', 'two_factor_recovery_codes', 'two_factor_confirmed_at'];
+    $paths = array_slice(test()->packageMigrationPaths(), 0, 2);
 
-    protected function migrate(string $direction): void
-    {
-        $paths = array_slice($this->packageMigrationPaths(), 0, 2);
-
-        foreach ($direction === 'down' ? array_reverse($paths) : $paths as $path) {
-            (require $path)->{$direction}();
-        }
-    }
-
-    protected function assertMigrated(bool $migrated): void
-    {
-        foreach (static::TWO_FACTOR_COLUMNS as $column) {
-            $this->assertSame($migrated, Schema::hasColumn('users', $column), "users.{$column}");
-        }
-
-        $this->assertSame($migrated, Schema::hasTable('two_factor_trusted_devices'));
-    }
-
-    public function test_rolling_back_removes_what_they_added_and_nothing_else(): void
-    {
-        $this->assertMigrated(true);
-
-        $this->migrate('down');
-
-        $this->assertMigrated(false);
-        $this->assertTrue(Schema::hasColumns('users', ['id', 'name', 'email', 'password']));
-    }
-
-    public function test_they_run_again_after_a_rollback(): void
-    {
-        $this->migrate('down');
-        $this->migrate('up');
-
-        $this->assertMigrated(true);
-        $this->createUser(['two_factor_secret' => 'secret']);
-    }
-
-    public function test_running_them_twice_changes_nothing(): void
-    {
-        $this->migrate('up');
-
-        $this->assertMigrated(true);
-    }
-
-    public static function tables(): array
-    {
-        return [
-            'trusted devices' => ['two_factor_trusted_devices', 1],
-        ];
-    }
-
-    #[DataProvider('tables')]
-    public function test_a_table_of_the_application_with_the_same_name_is_not_taken_over(string $table, int $migration): void
-    {
-        Schema::drop($table);
-        Schema::create($table, fn ($blueprint) => $blueprint->id());
-
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage("[{$table}] table already exists but is missing columns Guardian expects.");
-
-        (require $this->packageMigrationPaths()[$migration])->up();
-    }
-
-    public function test_the_user_keys_are_kept_as_strings_for_uuids_and_ulids(): void
-    {
-        $this->assertContains(Schema::getColumnType('two_factor_trusted_devices', 'authenticatable_id'), ['varchar', 'string', 'text']);
+    foreach ($direction === 'down' ? array_reverse($paths) : $paths as $path) {
+        (require $path)->{$direction}();
     }
 }
+
+function assertMigrated(bool $migrated): void
+{
+    foreach (TWO_FACTOR_COLUMNS as $column) {
+        test()->assertSame($migrated, Schema::hasColumn('users', $column), "users.{$column}");
+    }
+
+    test()->assertSame($migrated, Schema::hasTable('guardian_two_factor_trusted_devices'));
+}
+
+test('rolling back removes what they added and nothing else', function () {
+    assertMigrated(true);
+
+    migrate('down');
+
+    foreach (TWO_FACTOR_COLUMNS as $column) {
+        $this->assertSame(! $this->dropsColumnsOnRollback(), Schema::hasColumn('users', $column), "users.{$column}");
+    }
+
+    expect(Schema::hasTable('guardian_two_factor_trusted_devices'))->toBeFalse();
+    expect(Schema::hasColumns('users', ['id', 'name', 'email', 'password']))->toBeTrue();
+});
+
+test('they run again after a rollback', function () {
+    migrate('down');
+    migrate('up');
+
+    assertMigrated(true);
+    $this->createUser(['two_factor_secret' => 'secret']);
+});
+
+test('running them twice changes nothing', function () {
+    migrate('up');
+
+    assertMigrated(true);
+});
+
+test('a table of the application with the same name is not taken over', function (string $table, int $migration) {
+    Schema::drop($table);
+    Schema::create($table, fn ($blueprint) => $blueprint->id());
+
+    $this->expectException(TableConfigurationException::class);
+    $this->expectExceptionMessage("[{$table}] table already exists but is missing the columns [fortress_id]");
+
+    (require $this->packageMigrationPaths()[$migration])->up();
+})->with([
+    'trusted devices' => ['guardian_two_factor_trusted_devices', 1],
+]);
+
+test('the user keys are kept as strings for uuids and ulids', function () {
+    expect(['varchar', 'string', 'text'])->toContain(Schema::getColumnType('guardian_two_factor_trusted_devices', 'authenticatable_id'));
+});

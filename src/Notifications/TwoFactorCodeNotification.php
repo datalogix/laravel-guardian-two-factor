@@ -23,6 +23,9 @@ class TwoFactorCodeNotification extends Notification implements ShouldBeEncrypte
         $this->queueTwoFactorCode();
     }
 
+    /**
+     * @return list<string>
+     */
     public function via(object $notifiable): array
     {
         return ['mail'];
@@ -36,7 +39,7 @@ class TwoFactorCodeNotification extends Notification implements ShouldBeEncrypte
             ->line(
                 $this->isSetupContext()
                     ? __('Use the verification code below to finish setting up two-factor authentication for your account.')
-                    : __('Use the verification code below to complete your sign-in.')
+                    : __('Use the verification code below to complete your login.')
             )
             ->line(__('Verification code: :code', ['code' => $this->code]))
             ->line(__('This code will expire shortly.'))

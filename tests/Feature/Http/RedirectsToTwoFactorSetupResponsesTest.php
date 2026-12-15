@@ -4,68 +4,59 @@ namespace Datalogix\GuardianTwoFactor\Tests\Feature\Http;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Http\Responses\LoginResponse;
-use Datalogix\Guardian\Http\Responses\SignUpResponse;
+use Datalogix\Guardian\Http\Responses\RegisterResponse;
 use Datalogix\GuardianTwoFactor\Http\Responses\TwoFactorChallengeResponse;
 use Datalogix\GuardianTwoFactor\Http\Responses\TwoFactorSetupResponse;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Http\Request;
 
-class RedirectsToTwoFactorSetupResponsesTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->emailVerification(isRequired: false)->plugin(TwoFactorPlugin::make(requireSetupOnLogin: true))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_login_response_redirects_to_two_factor_setup_when_required(): void
-    {
-        $user = $this->createUser();
-        $this->actingAs($user);
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->emailVerification(isRequired: false)->plugin(TwoFactorPlugin::make(requireSetupOnLogin: true))]);
+});
 
-        $response = (new LoginResponse)->toResponse(Request::create('/'));
+test('login response redirects to two-factor setup when required', function () {
+    $user = $this->createUser();
+    $this->actingAs($user);
 
-        $this->assertSame(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl(), $response->getTargetUrl());
-    }
+    $response = (new LoginResponse)->toResponse(Request::create('/'));
 
-    public function test_sign_up_response_redirects_to_two_factor_setup_when_required(): void
-    {
-        $user = $this->createUser();
-        $this->actingAs($user);
+    expect($response->getTargetUrl())->toBe(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl());
+});
 
-        $response = (new SignUpResponse)->toResponse(Request::create('/'));
+test('register response redirects to two-factor setup when required', function () {
+    $user = $this->createUser();
+    $this->actingAs($user);
 
-        $this->assertSame(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl(), $response->getTargetUrl());
-    }
+    $response = (new RegisterResponse)->toResponse(Request::create('/'));
 
-    public function test_two_factor_challenge_response_redirects_to_the_challenge_page(): void
-    {
-        $response = (new TwoFactorChallengeResponse)->toResponse(Request::create('/'));
+    expect($response->getTargetUrl())->toBe(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl());
+});
 
-        $this->assertSame(TwoFactorPlugin::get()->getTwoFactorChallengeFeature()->getUrl(), $response->getTargetUrl());
-    }
+test('two-factor challenge response redirects to the challenge page', function () {
+    $response = (new TwoFactorChallengeResponse)->toResponse(Request::create('/'));
 
-    public function test_two_factor_setup_response_redirects_to_the_setup_page(): void
-    {
-        $response = (new TwoFactorSetupResponse)->toResponse(Request::create('/'));
+    expect($response->getTargetUrl())->toBe(TwoFactorPlugin::get()->getTwoFactorChallengeFeature()->getUrl());
+});
 
-        $this->assertSame(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl(), $response->getTargetUrl());
-    }
+test('two-factor setup response redirects to the setup page', function () {
+    $response = (new TwoFactorSetupResponse)->toResponse(Request::create('/'));
 
-    public function test_login_response_redirects_to_setup_for_an_unauthenticated_pending_setup(): void
-    {
-        $user = $this->createUser();
-        TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: true);
+    expect($response->getTargetUrl())->toBe(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl());
+});
 
-        $response = (new LoginResponse)->toResponse(Request::create('/'));
+test('login response redirects to setup for an unauthenticated pending setup', function () {
+    $user = $this->createUser();
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: true);
 
-        $this->assertSame(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl(), $response->getTargetUrl());
-    }
+    $response = (new LoginResponse)->toResponse(Request::create('/'));
 
-    public function test_login_response_does_not_redirect_to_setup_for_a_guest_without_a_pending_setup(): void
-    {
-        $response = (new LoginResponse)->toResponse(Request::create('/'));
+    expect($response->getTargetUrl())->toBe(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl());
+});
 
-        $this->assertNotSame(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl(), $response->getTargetUrl());
-    }
-}
+test('login response does not redirect to setup for a guest without a pending setup', function () {
+    $response = (new LoginResponse)->toResponse(Request::create('/'));
+
+    expect($response->getTargetUrl())->not->toBe(TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getUrl());
+});

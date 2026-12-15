@@ -3,12 +3,12 @@
 namespace Datalogix\GuardianTwoFactor\Actions;
 
 use Datalogix\Guardian\Actions\Concerns\HasRateLimiter;
-use Datalogix\Guardian\Actions\Contracts\HasValidationRules;
 use Datalogix\Guardian\Enums\AccountEvent;
+use Datalogix\Guardian\Exceptions\AuthenticationStepNotPendingException;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Support\AuthenticationFlowResult;
-use Datalogix\Guardian\Support\PostAuthenticationFlow;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlow;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlowResult;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorAccountEvent;
 use Datalogix\GuardianTwoFactor\Events\TwoFactorChallengeFailed;
 use Datalogix\GuardianTwoFactor\Events\TwoFactorChallengeSucceeded;
@@ -21,7 +21,7 @@ use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Timebox;
 
-class ConfirmTwoFactorChallenge implements HasValidationRules
+class ConfirmTwoFactorChallenge
 {
     public const DAILY_MAX_ATTEMPTS = 20;
 
@@ -32,7 +32,10 @@ class ConfirmTwoFactorChallenge implements HasValidationRules
         protected PostAuthenticationFlow $postAuthenticationFlow,
     ) {}
 
-    public function __invoke(array $data = []): AuthenticationFlowResult
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    public function __invoke(array $data = []): PostAuthenticationFlowResult
     {
         $challenge = TwoFactorPlugin::get()->getTwoFactorChallengeSession();
 
@@ -43,11 +46,10 @@ class ConfirmTwoFactorChallenge implements HasValidationRules
         $fortress = Guardian::getCurrentOrDefaultFortress();
         $userKey = (string) ($challenge['user_id'] ?? null);
         $throttleKey = $this->throttleKey($userKey, includeIp: false);
-        $dailyThrottleKey = $this->throttleKey('daily|'.$userKey, includeIp: false);
         $maxAttempts = TwoFactorPlugin::get()->getTwoFactorChallengeFeature()->getMaxAttempts();
         $dailyMaxAttempts = $this->shouldThrottle($maxAttempts) ? static::DAILY_MAX_ATTEMPTS : false;
 
-        $onLockout = function (int $seconds, bool $started) {
+        $onLockout = function (int $seconds, bool $started): void {
             $user = TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser();
 
             if ($started && $user instanceof Model) {
@@ -64,7 +66,6 @@ class ConfirmTwoFactorChallenge implements HasValidationRules
         };
 
         $this->reserveAttempt($throttleKey, $maxAttempts, $onLockout);
-        $this->reserveAttempt($dailyThrottleKey, $dailyMaxAttempts, $onLockout, 86400);
 
         $user = TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser();
 
@@ -75,9 +76,13 @@ class ConfirmTwoFactorChallenge implements HasValidationRules
             throw TwoFactorChallengeException::notPending();
         }
 
-        // Blocked since the first step: passing the second must not sign them in.
+        $dailyThrottleKey = $this->dailyThrottleKey($user);
+        $this->reserveAttempt($dailyThrottleKey, $dailyMaxAttempts, $onLockout, 86400);
+
+        // Blocked since the first step: passing the second must not log them in. The whole login is forgotten, as
+        // `PostAuthenticationFlow::complete()` does, so the user starts over.
         if (Guardian::cannotAccess($user)) {
-            TwoFactorPlugin::get()->clearTwoFactorChallenge();
+            $this->postAuthenticationFlow->abandon($fortress);
 
             throw TwoFactorChallengeException::notPending();
         }
@@ -97,14 +102,14 @@ class ConfirmTwoFactorChallenge implements HasValidationRules
         if ($usedRecoveryCode) {
             event(new TwoFactorRecoveryCodeUsed($fortress, $user));
             // Consumed under a lock on a fresh copy, so this one still holds the used code.
-            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::RecoveryCodeUsed, [
+            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::TwoFactorRecoveryCodeUsed, [
                 'count' => app(TwoFactorUser::class)->getTwoFactorRecoveryCodesCount($user->fresh() ?? $user, $fortress),
             ]);
         }
 
-        $this->clearRateLimiterIfThrottled($throttleKey, $maxAttempts);
+        $this->clearAttempts($throttleKey, $maxAttempts);
 
-        // The day counts the wrong codes alone: cleared by each sign-in of the owner, it would give
+        // The day counts the wrong codes alone: cleared by each login of the owner, it would give
         // whoever knows the password as many guesses again every time.
         if ($this->shouldThrottle($dailyMaxAttempts)) {
             $this->rateLimiter()->decrement($dailyThrottleKey, 86400);
@@ -114,17 +119,27 @@ class ConfirmTwoFactorChallenge implements HasValidationRules
             TwoFactorPlugin::get()->rememberTwoFactorOnCurrentDevice($user);
         }
 
-        $this->postAuthenticationFlow->finalize(
-            $user,
-            TwoFactorPlugin::get()->getTwoFactorChallengeRemember(),
-            ['two_factor' => $usedRecoveryCode ? 'recovery_code' : TwoFactorPlugin::get()->getPendingTwoFactorChallengeMethod()->value],
-        );
+        try {
+            $result = $this->postAuthenticationFlow->complete(
+                'two-factor-challenge',
+                $user,
+                ['two_factor' => $usedRecoveryCode ? 'recovery_code' : TwoFactorPlugin::get()->getPendingTwoFactorChallengeMethod()->value],
+            );
+        } catch (AuthenticationStepNotPendingException) {
+            // The login expired or was replaced meanwhile: it starts over.
+            TwoFactorPlugin::get()->clearTwoFactorChallenge();
+
+            throw TwoFactorChallengeException::notPending();
+        }
 
         event(new TwoFactorChallengeSucceeded($fortress, $user, $usedRecoveryCode));
 
-        return AuthenticationFlowResult::authenticated();
+        return $result;
     }
 
+    /**
+     * @return array<string, list<string>>
+     */
     public static function rules(): array
     {
         return [
@@ -133,9 +148,18 @@ class ConfirmTwoFactorChallenge implements HasValidationRules
         ];
     }
 
+    /**
+     * Per user, whatever the fortress: the fortresses of one user model read the same secret and recovery codes, so
+     * one cap per fortress would give as many guesses a day as there are fortresses.
+     */
+    protected function dailyThrottleKey(Model $user): string
+    {
+        return sha1(implode('|', [static::class, 'daily', $user->getMorphClass(), $this->userKey($user)]));
+    }
+
     protected function timeboxedVerify(Model $user, Fortress $fortress, string $code): TwoFactorChallengeVerificationResult
     {
-        return app(Timebox::class)->call(function ($timebox) use ($user, $fortress, $code) {
+        return app(Timebox::class)->call(function ($timebox) use ($user, $fortress, $code): TwoFactorChallengeVerificationResult {
             $result = $this->challengeVerifier->verify($user, $fortress, $code);
 
             // Only a valid code returns early, so timing does not reveal a wrong one.

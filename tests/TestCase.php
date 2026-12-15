@@ -2,8 +2,10 @@
 
 namespace Datalogix\GuardianTwoFactor\Tests;
 
-use Datalogix\GuardianPluginKit\Support\SessionState;
-use Datalogix\GuardianPluginKit\Testing\TestCase as GuardianTestCase;
+use Datalogix\Guardian\Support\Session\SessionState;
+use Datalogix\Guardian\Testing\TestCase as GuardianTestCase;
+use Datalogix\GuardianDevices\DevicesServiceProvider;
+use Datalogix\GuardianTwoFactor\Notifications\TwoFactorSmsCodeNotification;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\DeliveredCodes;
 use Datalogix\GuardianTwoFactor\Tests\Fixtures\RecordingDeliveredCodes;
 use Datalogix\GuardianTwoFactor\TwoFactorServiceProvider;
@@ -21,29 +23,26 @@ abstract class TestCase extends GuardianTestCase
         $this->app->singleton(DeliveredCodes::class, fn ($app) => new RecordingDeliveredCodes($app->make(SessionState::class)));
     }
 
-    protected function getPackageProviders($app): array
+    protected function tearDown(): void
     {
-        return [...parent::getPackageProviders($app), TwoFactorServiceProvider::class];
+        TwoFactorSmsCodeNotification::vonageMessageUsing(null);
+
+        parent::tearDown();
     }
 
-    protected function getEnvironmentSetUp($app): void
+    protected function getPackageProviders($app): array
     {
-        if ($this->usesFixtureViews()) {
-            $app['view']->prependNamespace('guardian', __DIR__.'/Fixtures/views/guardian');
-        }
+        return [...parent::getPackageProviders($app), DevicesServiceProvider::class, TwoFactorServiceProvider::class];
+    }
 
-        parent::getEnvironmentSetUp($app);
+    protected function fixtureViewPaths(): array
+    {
+        return [__DIR__.'/Fixtures/views/guardian'];
     }
 
     protected function packageMigrationPaths(): array
     {
-        $base = dirname(__DIR__).'/database/migrations';
-
-        return [
-            "{$base}/2026_01_01_000000_add_two_factor_columns_to_users_table.php",
-            "{$base}/2026_01_01_000001_create_two_factor_trusted_devices_table.php",
-            ...parent::packageMigrationPaths(),
-        ];
+        return [...$this->migrationsIn(dirname(__DIR__).'/database/migrations'), ...parent::packageMigrationPaths()];
     }
 
     /**
@@ -61,6 +60,9 @@ abstract class TestCase extends GuardianTestCase
      */
     protected function lastDeliveredCode(): ?string
     {
-        return app(DeliveredCodes::class)->lastIssued;
+        /** @var RecordingDeliveredCodes $codes */
+        $codes = app(DeliveredCodes::class);
+
+        return $codes->lastIssued;
     }
 }

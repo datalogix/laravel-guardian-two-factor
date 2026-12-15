@@ -11,7 +11,7 @@ class TwoFactorDeliveryException extends ValidationException
     {
         if ($method === TwoFactorMethod::Sms) {
             return static::withMessages([
-                'code' => [__('SMS two-factor delivery is not configured. Install a Laravel notifications SMS channel (for example Vonage) or define sendSmsCodeUsing in twoFactor().')],
+                'code' => [__("We can't send codes by SMS right now. Please contact support.")],
             ]);
         }
 

@@ -29,10 +29,10 @@ class DisableTwoFactor
         }
 
         $this->throttleAction(
-            function () use ($user) {
+            function () use ($user): void {
                 $this->lifecycleManager->disable($user);
             },
-            fn (int $seconds) => throw TwoFactorSetupException::rateLimited($seconds),
+            fn (int $seconds): never => throw TwoFactorSetupException::rateLimited($seconds),
             $this->userKey($user),
             TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getMaxAttempts(),
             includeIp: false,

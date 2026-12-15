@@ -3,54 +3,39 @@
 namespace Datalogix\GuardianTwoFactor\Tests\Feature;
 
 use Datalogix\Guardian\Fortress;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\Steps\AcceptTermsStep;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
+use Datalogix\Guardian\Testing\Fixtures\Steps\AcceptTermsStep;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 
-class AuthenticationStepsTest extends TestCase
-{
-    public function test_the_steps_of_the_core_and_of_the_plugins_come_in_order(): void
-    {
-        $this->assertSame(
-            ['two-factor-challenge', 'two-factor-setup'],
-            array_keys(Fortress::make()->id('app')->plugin(TwoFactorPlugin::make())->getAuthenticationSteps()),
-        );
-    }
+test('the steps of the core and of the plugins come in order', function () {
+    expect(array_keys(Fortress::make()->id('app')->plugin(TwoFactorPlugin::make())->getAuthenticationSteps()))->toBe(['two-factor-challenge', 'two-factor-setup']);
+});
 
-    public function test_a_step_is_placed_before_or_after_another(): void
-    {
-        $fortress = Fortress::make()->id('app')->plugin(TwoFactorPlugin::make())
-            ->authenticationStep('terms', AcceptTermsStep::class, before: 'two-factor-challenge')
-            ->authenticationStep('welcome', AcceptTermsStep::class, after: 'two-factor-setup');
+test('a step is placed before or after another', function () {
+    $fortress = Fortress::make()->id('app')->plugin(TwoFactorPlugin::make())
+        ->authenticationStep('terms', AcceptTermsStep::class, before: 'two-factor-challenge')
+        ->authenticationStep('welcome', AcceptTermsStep::class, after: 'two-factor-setup');
 
-        $this->assertSame(
-            ['terms', 'two-factor-challenge', 'two-factor-setup', 'welcome'],
-            array_keys($fortress->getAuthenticationSteps()),
-        );
-    }
+    expect(array_keys($fortress->getAuthenticationSteps()))->toBe(['terms', 'two-factor-challenge', 'two-factor-setup', 'welcome']);
+});
 
-    public function test_a_step_of_the_same_name_is_replaced_where_it_is(): void
-    {
-        $fortress = Fortress::make()->id('app')->plugin(TwoFactorPlugin::make())->authenticationStep('two-factor-challenge', AcceptTermsStep::class);
+test('a step of the same name is replaced where it is', function () {
+    $fortress = Fortress::make()->id('app')->plugin(TwoFactorPlugin::make())->authenticationStep('two-factor-challenge', AcceptTermsStep::class);
 
-        $this->assertSame(['two-factor-challenge', 'two-factor-setup'], array_keys($fortress->getAuthenticationSteps()));
-        $this->assertInstanceOf(AcceptTermsStep::class, $fortress->getAuthenticationStep('two-factor-challenge'));
-    }
+    expect(array_keys($fortress->getAuthenticationSteps()))->toBe(['two-factor-challenge', 'two-factor-setup']);
+    expect($fortress->getAuthenticationStep('two-factor-challenge'))->toBeInstanceOf(AcceptTermsStep::class);
+});
 
-    public function test_a_step_is_moved_when_placed_again(): void
-    {
-        $fortress = Fortress::make()->id('app')->authenticationStep('terms', AcceptTermsStep::class)
-            ->plugin(TwoFactorPlugin::make())
-            ->authenticationStep('terms', AcceptTermsStep::class, after: 'two-factor-setup');
+test('a step is moved when placed again', function () {
+    $fortress = Fortress::make()->id('app')->authenticationStep('terms', AcceptTermsStep::class)
+        ->plugin(TwoFactorPlugin::make())
+        ->authenticationStep('terms', AcceptTermsStep::class, after: 'two-factor-setup');
 
-        $this->assertSame(['two-factor-challenge', 'two-factor-setup', 'terms'], array_keys($fortress->getAuthenticationSteps()));
-    }
+    expect(array_keys($fortress->getAuthenticationSteps()))->toBe(['two-factor-challenge', 'two-factor-setup', 'terms']);
+});
 
-    public function test_a_step_is_removed(): void
-    {
-        $fortress = Fortress::make()->id('app')->plugin(TwoFactorPlugin::make())->withoutAuthenticationStep('two-factor-setup');
+test('a step is removed', function () {
+    $fortress = Fortress::make()->id('app')->plugin(TwoFactorPlugin::make())->withoutAuthenticationStep('two-factor-setup');
 
-        $this->assertFalse($fortress->hasAuthenticationStep('two-factor-setup'));
-        $this->assertTrue($fortress->hasAuthenticationStep('two-factor-challenge'));
-    }
-}
+    expect($fortress->hasAuthenticationStep('two-factor-setup'))->toBeFalse();
+    expect($fortress->hasAuthenticationStep('two-factor-challenge'))->toBeTrue();
+});

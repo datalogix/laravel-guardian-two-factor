@@ -19,9 +19,24 @@ class TwoFactorSetupException extends ValidationException
         return static::failed();
     }
 
+    public static function unsupportedUser(): static
+    {
+        return static::withMessages(['code' => [__('Two-factor authentication is not available for your account.')]]);
+    }
+
+    public static function invalidPhone(): static
+    {
+        return static::withMessages(['phone' => [__('Enter a valid mobile number, with the country code.')]]);
+    }
+
+    public static function unableToStorePhone(): static
+    {
+        return static::withMessages(['phone' => [__('We could not save your mobile number, so two-factor authentication by SMS is not available. Please try again later.')]]);
+    }
+
     public static function alreadyEnabled(): static
     {
-        return static::withMessages(['code' => [__('Two-factor authentication was enabled for this account meanwhile. Sign in again.')]]);
+        return static::withMessages(['code' => [__('Two-factor authentication was enabled for this account meanwhile. Log in again.')]]);
     }
 
     public static function requiredByFortress(): static
@@ -48,6 +63,6 @@ class TwoFactorSetupException extends ValidationException
 
     public static function rateLimited(int $seconds): static
     {
-        return static::rateLimitedMessage('code', $seconds);
+        return static::withRateLimitedMessage('code', $seconds);
     }
 }

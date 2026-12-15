@@ -5,12 +5,13 @@ namespace Datalogix\GuardianTwoFactor\Framework\Inertia\Controllers;
 use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
 use Datalogix\Guardian\Framework\Inertia\Controllers\PageController;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlowResult;
+use Datalogix\Guardian\Support\Routing\Redirector;
 use Datalogix\GuardianTwoFactor\Actions\DisableTwoFactor;
 use Datalogix\GuardianTwoFactor\Actions\EnableTwoFactor;
 use Datalogix\GuardianTwoFactor\Actions\PrepareTwoFactorSetup;
 use Datalogix\GuardianTwoFactor\Actions\RegenerateTwoFactorRecoveryCodes;
-use Datalogix\GuardianTwoFactor\Http\Middleware\EnsureTwoFactorSetupAccess;
+use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSetupContext;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
@@ -30,6 +31,7 @@ class TwoFactorSetupController extends PageController
     {
         return [
             'prepare' => ['post', '/prepare', 'prepare'],
+            'phone' => ['post', '/phone', 'changePhone'],
             'enable' => ['post', '/enable', 'enable'],
             'continue' => ['post', '/continue', 'continueAfterSetup'],
             'disable' => ['delete', '', 'disable'],
@@ -54,12 +56,13 @@ class TwoFactorSetupController extends PageController
     {
         $user = $this->setup()->user();
         $state = $this->setup()->summary($user);
-        $pending = $state['enabled'] ? null : $this->setup()->pendingSetup($user);
+        // Also while it is on: changing the number of SMS is a setup too.
+        $pending = $this->setup()->pendingSetup($user);
         // The secret, its URI and QR code are for an authenticator app: the code of an e-mail or SMS comes by itself.
         $forApp = $pending !== null && ! $pending['method']->requiresDelivery();
 
         return [
-            'signedIn' => Guardian::isAuthenticated(),
+            'authenticated' => Guardian::isAuthenticated(),
             'enabled' => $state['enabled'],
             'secretUnreadable' => $state['secretUnreadable'],
             'canDisable' => $state['canDisable'],
@@ -72,11 +75,17 @@ class TwoFactorSetupController extends PageController
             'recoveryCodesCount' => $state['recoveryCodesCount'],
             'recoveryCodes' => session(self::RECOVERY_CODES_FLASH) ?? [],
             'trustedDevices' => $this->trustedDevices($state['trustedDevices']),
-            'awaitingContinueAfterSetup' => $this->awaitingContinue(),
+            'asksForPhone' => TwoFactorPlugin::get()->asksForTwoFactorPhone() && $this->setup()->method() === TwoFactorMethod::Sms,
+            'phone' => $this->setup()->phoneToFill($user),
+            'maskedPhone' => $this->setup()->maskedPhone($user),
+            'awaitingContinueAfterSetup' => TwoFactorPlugin::get()->hasFinishedPendingTwoFactorSetup(),
         ];
     }
 
-    public function prepare()
+    /**
+     * @return mixed
+     */
+    public function prepare(Request $request)
     {
         $user = $this->setup()->authorizedUser();
 
@@ -85,7 +94,7 @@ class TwoFactorSetupController extends PageController
         }
 
         try {
-            app(PrepareTwoFactorSetup::class)($user, $this->setup()->method());
+            app(PrepareTwoFactorSetup::class)($user, $this->setup()->method(), $request->has('phone') ? (string) $request->input('phone') : null);
         } catch (PasswordConfirmationException $exception) {
             return $this->setup()->redirectToPasswordConfirmation($exception);
         }
@@ -93,6 +102,31 @@ class TwoFactorSetupController extends PageController
         return back();
     }
 
+    /**
+     * A new SMS setup for another number, which takes the place of the one confirmed once its code is.
+     *
+     * @return mixed
+     */
+    public function changePhone(Request $request)
+    {
+        $user = $this->setup()->authorizedUser(requireAuthenticated: true);
+
+        if (! $user || $this->setup()->maskedPhone($user) === null) {
+            return back();
+        }
+
+        try {
+            app(PrepareTwoFactorSetup::class)($user, TwoFactorMethod::Sms, (string) $request->input('phone'));
+        } catch (PasswordConfirmationException $exception) {
+            return $this->setup()->redirectToPasswordConfirmation($exception);
+        }
+
+        return back();
+    }
+
+    /**
+     * @return mixed
+     */
     public function enable(Request $request)
     {
         $user = $this->setup()->authorizedUser();
@@ -100,8 +134,6 @@ class TwoFactorSetupController extends PageController
         if (! $user) {
             return back();
         }
-
-        $wasPendingSetup = TwoFactorPlugin::get()->hasPendingTwoFactorSetup();
 
         $action = app(EnableTwoFactor::class);
         $data = $request->validate($action::rules());
@@ -114,29 +146,29 @@ class TwoFactorSetupController extends PageController
 
         session()->flash(self::RECOVERY_CODES_FLASH, $recoveryCodes);
 
-        if ($wasPendingSetup) {
-            session()->flash(EnsureTwoFactorSetupAccess::AWAITING_CONTINUE, true);
-        }
-
         return back();
     }
 
+    /**
+     * @return mixed
+     */
     public function continueAfterSetup(Request $request)
     {
-        if (! Guardian::isAuthenticated()) {
-            return Redirector::redirectToLogin();
+        $result = TwoFactorPlugin::get()->completePendingTwoFactorSetupLogin();
+
+        if (! $result instanceof PostAuthenticationFlowResult) {
+            return Guardian::isAuthenticated() ? back() : Redirector::redirectToLogin();
         }
 
-        if (! session()->pull(EnsureTwoFactorSetupAccess::AWAITING_CONTINUE, false)) {
-            return back();
-        }
-
-        return $this->respond(app(Guardian::getLoginFeature()->getResponse()), $request);
+        return $this->respond($result->toResponse(Guardian::getLoginFeature()->getResponse()), $request);
     }
 
+    /**
+     * @return mixed
+     */
     public function disable()
     {
-        // Not while signing in: the pending sign-in proved only the first factor.
+        // Not while logging in: the pending login proved only the first factor.
         $user = $this->setup()->authorizedUser(requireAuthenticated: true);
 
         if (! $user) {
@@ -149,14 +181,15 @@ class TwoFactorSetupController extends PageController
             return $this->setup()->redirectToPasswordConfirmation($exception);
         }
 
-        session()->forget(EnsureTwoFactorSetupAccess::AWAITING_CONTINUE);
-
         return back();
     }
 
+    /**
+     * @return mixed
+     */
     public function regenerateRecoveryCodes()
     {
-        // Not while signing in: the pending sign-in proved only the first factor.
+        // Not while logging in: the pending login proved only the first factor.
         $user = $this->setup()->authorizedUser(requireAuthenticated: true);
 
         if (! $user) {
@@ -174,6 +207,9 @@ class TwoFactorSetupController extends PageController
         return back();
     }
 
+    /**
+     * @return mixed
+     */
     public function revokeTrustedDevice(int $device)
     {
         $user = $this->setup()->authorizedUser(requireAuthenticated: true);
@@ -185,6 +221,9 @@ class TwoFactorSetupController extends PageController
         return back();
     }
 
+    /**
+     * @return mixed
+     */
     public function revokeAllTrustedDevices()
     {
         $user = $this->setup()->authorizedUser(requireAuthenticated: true);
@@ -203,25 +242,14 @@ class TwoFactorSetupController extends PageController
     }
 
     /**
-     * Kept while the page is reloaded, until continuing; leaving the page without continuing drops it,
-     * so a later visit offers the usual actions.
+     * @param  array<int, array<string, mixed>>  $devices
+     * @return array<int, array<string, mixed>>
      */
-    protected function awaitingContinue(): bool
-    {
-        if (! session()->has(EnsureTwoFactorSetupAccess::AWAITING_CONTINUE)) {
-            return false;
-        }
-
-        session()->keep([EnsureTwoFactorSetupAccess::AWAITING_CONTINUE]);
-
-        return true;
-    }
-
     protected function trustedDevices(array $devices): array
     {
         $feature = $this->feature();
 
-        return array_map(fn (array $device) => [
+        return array_map(fn (array $device): array => [
             ...$device,
             'revokeUrl' => $feature->getEndpointUrl('trusted-devices.destroy', ['device' => $device['id']]),
         ], $devices);

@@ -17,6 +17,9 @@ class RegenerateTwoFactorRecoveryCodes
         protected TwoFactorLifecycleManager $lifecycleManager,
     ) {}
 
+    /**
+     * @return list<string>
+     */
     public function __invoke(object $user): array
     {
         if (! Guardian::passwordWasRecentlyConfirmed()) {
@@ -24,8 +27,8 @@ class RegenerateTwoFactorRecoveryCodes
         }
 
         return $this->throttleAction(
-            fn () => $this->lifecycleManager->regenerateRecoveryCodes($user),
-            fn (int $seconds) => throw TwoFactorSetupException::rateLimited($seconds),
+            fn (): array => $this->lifecycleManager->regenerateRecoveryCodes($user),
+            fn (int $seconds): never => throw TwoFactorSetupException::rateLimited($seconds),
             $this->userKey($user),
             TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getMaxAttempts(),
             includeIp: false,

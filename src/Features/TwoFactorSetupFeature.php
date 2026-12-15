@@ -8,11 +8,6 @@ use Datalogix\GuardianTwoFactor\Http\Responses\TwoFactorSetupResponse;
 
 class TwoFactorSetupFeature extends Feature
 {
-    protected function defaultRouteAction()
-    {
-        return $this->resolveComponent('two-factor-setup');
-    }
-
     protected function defaultRouteSlug(): string
     {
         return 'two-factor/setup';
@@ -33,12 +28,12 @@ class TwoFactorSetupFeature extends Feature
         return 5;
     }
 
-    public function usesSignedInLayout(): bool
+    public function usesAuthenticatedLayout(): bool
     {
         return true;
     }
 
-    protected function pageName(): string
+    protected function page(): string
     {
         return 'two-factor-setup';
     }

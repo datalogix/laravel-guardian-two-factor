@@ -4,53 +4,46 @@ namespace Datalogix\GuardianTwoFactor\Tests\Feature\Framework\Livewire\Pages;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\GuardianTwoFactor\Framework\Livewire\Pages\TwoFactorSetup;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Livewire\Livewire;
-use PHPUnit\Framework\Attributes\Group;
 
-#[Group('livewire')]
-class TwoFactorSetupPasswordConfirmationRedirectTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_prepare_redirects_to_password_confirmation_when_not_recently_confirmed(): void
-    {
-        $this->actingAs($this->createUser());
+pest()->group('livewire');
 
-        Livewire::test(TwoFactorSetup::class)
-            ->call('prepare')
-            ->assertRedirect();
-    }
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())]);
+});
 
-    public function test_enable_redirects_to_password_confirmation_when_not_recently_confirmed(): void
-    {
-        $this->actingAs($this->createUser());
+test('prepare redirects to password confirmation when not recently confirmed', function () {
+    $this->actingAs($this->createUser());
 
-        Livewire::test(TwoFactorSetup::class)
-            ->set('code', '123456')
-            ->call('enable')
-            ->assertRedirect();
-    }
+    Livewire::test(TwoFactorSetup::class)
+        ->call('prepare')
+        ->assertRedirect();
+});
 
-    public function test_disable_redirects_to_password_confirmation_when_not_recently_confirmed(): void
-    {
-        $this->actingAs($this->createUser());
+test('enable redirects to password confirmation when not recently confirmed', function () {
+    $this->actingAs($this->createUser());
 
-        Livewire::test(TwoFactorSetup::class)
-            ->call('disable')
-            ->assertRedirect();
-    }
+    Livewire::test(TwoFactorSetup::class)
+        ->set('code', '123456')
+        ->call('enable')
+        ->assertRedirect();
+});
 
-    public function test_regenerate_recovery_codes_redirects_to_password_confirmation_when_not_recently_confirmed(): void
-    {
-        $this->actingAs($this->createUser());
+test('disable redirects to password confirmation when not recently confirmed', function () {
+    $this->actingAs($this->createUser());
 
-        Livewire::test(TwoFactorSetup::class)
-            ->call('regenerateRecoveryCodes')
-            ->assertRedirect();
-    }
-}
+    Livewire::test(TwoFactorSetup::class)
+        ->call('disable')
+        ->assertRedirect();
+});
+
+test('regenerate recovery codes redirects to password confirmation when not recently confirmed', function () {
+    $this->actingAs($this->createUser());
+
+    Livewire::test(TwoFactorSetup::class)
+        ->call('regenerateRecoveryCodes')
+        ->assertRedirect();
+});

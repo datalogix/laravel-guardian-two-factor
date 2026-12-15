@@ -3,31 +3,26 @@
 namespace Datalogix\GuardianTwoFactor\Tests\Feature;
 
 use Datalogix\Guardian\Fortress;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Console\Scheduling\Schedule;
 
-class GuardianServiceProviderTrustedDevicesTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_trusted_devices_migration_is_loaded(): void
-    {
-        $paths = implode('|', $this->app->make('migrator')->paths());
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))]);
+});
 
-        $this->assertStringContainsString('add_two_factor_columns_to_users_table', $paths);
-        $this->assertStringContainsString('create_two_factor_trusted_devices_table', $paths);
-    }
+test('trusted devices migration is loaded', function () {
+    $paths = implode('|', $this->loadedMigrations());
 
-    public function test_trusted_device_pruning_is_scheduled_daily(): void
-    {
-        $events = collect($this->app->make(Schedule::class)->events())
-            ->map(fn ($event) => $event->command ?? '')
-            ->implode('|');
+    expect($paths)->toContain('add_two_factor_columns_to_users_table');
+    expect($paths)->toContain('create_two_factor_trusted_devices_table');
+});
 
-        $this->assertStringContainsString('guardian:prune', $events);
-    }
-}
+test('trusted device pruning is scheduled daily', function () {
+    $events = collect($this->app->make(Schedule::class)->events())
+        ->map(fn ($event) => $event->command ?? '')
+        ->implode('|');
+
+    expect($events)->toContain('guardian:prune');
+});

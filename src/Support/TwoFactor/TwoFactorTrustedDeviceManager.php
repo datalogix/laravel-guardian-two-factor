@@ -4,9 +4,9 @@ namespace Datalogix\GuardianTwoFactor\Support\TwoFactor;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorAccountEvent;
+use Datalogix\GuardianTwoFactor\Events\AllTwoFactorTrustedDevicesRevoked;
 use Datalogix\GuardianTwoFactor\Events\TwoFactorTrustedDeviceRemembered;
 use Datalogix\GuardianTwoFactor\Events\TwoFactorTrustedDeviceRevoked;
-use Datalogix\GuardianTwoFactor\Events\TwoFactorTrustedDevicesRevokedAll;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cookie;
@@ -71,6 +71,9 @@ class TwoFactorTrustedDeviceManager
         return is_bool($secure) ? $secure : request()->isSecure();
     }
 
+    /**
+     * @return array<int, array<string, mixed>>
+     */
     public function list(Fortress $fortress, Authenticatable $user): array
     {
         return $this->trustedDevices->list($fortress, $user);
@@ -82,7 +85,7 @@ class TwoFactorTrustedDeviceManager
 
         if ($revoked && $user instanceof Model) {
             event(new TwoFactorTrustedDeviceRevoked($fortress, $user, $deviceId));
-            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::TrustedDevicesRevoked, ['count' => 1]);
+            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::TwoFactorTrustedDeviceRevoked);
         }
 
         return $revoked;
@@ -93,8 +96,8 @@ class TwoFactorTrustedDeviceManager
         $count = $this->trustedDevices->revokeAll($fortress, $user);
 
         if ($count > 0 && $user instanceof Model) {
-            event(new TwoFactorTrustedDevicesRevokedAll($fortress, $user, $count));
-            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::TrustedDevicesRevoked, ['count' => $count]);
+            event(new AllTwoFactorTrustedDevicesRevoked($fortress, $user, $count));
+            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::AllTwoFactorTrustedDevicesRevoked, ['count' => $count]);
         }
 
         return $count;
@@ -105,8 +108,8 @@ class TwoFactorTrustedDeviceManager
         $count = $this->trustedDevices->revokeEverywhere($user);
 
         if ($count > 0 && $user instanceof Model) {
-            event(new TwoFactorTrustedDevicesRevokedAll($fortress, $user, $count));
-            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::TrustedDevicesRevoked, ['count' => $count]);
+            event(new AllTwoFactorTrustedDevicesRevoked($fortress, $user, $count));
+            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::AllTwoFactorTrustedDevicesRevoked, ['count' => $count]);
         }
 
         return $count;
@@ -144,14 +147,7 @@ class TwoFactorTrustedDeviceManager
             return false;
         }
 
-        $trusted = $this->trustedDevices->touchIfValid($fortress, $user, (int) $deviceId, $token);
-
-        if (! $trusted) {
-            $this->forget($cookieName);
-
-            return false;
-        }
-
-        return true;
+        // The cookie stays when refused: it may be of another user of this browser, and alone it trusts nobody.
+        return $this->trustedDevices->touchIfValid($fortress, $user, (int) $deviceId, $token);
     }
 }

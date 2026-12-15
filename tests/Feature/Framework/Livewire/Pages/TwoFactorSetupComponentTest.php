@@ -4,170 +4,126 @@ namespace Datalogix\GuardianTwoFactor\Tests\Feature\Framework\Livewire\Pages;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
-use Datalogix\GuardianPluginKit\Testing\Attributes\WithFortresses;
-use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Framework\Livewire\Pages\TwoFactorSetup;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TrustedDevices;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
+use Datalogix\GuardianTwoFactor\Tests\Concerns\LogsInForTheLivewireSetup;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Notification;
 use Livewire\Livewire;
-use PHPUnit\Framework\Attributes\Group;
 use PragmaRX\Google2FA\Google2FA;
 
-#[Group('livewire')]
-class TwoFactorSetupComponentTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    protected function authenticatedUserWithConfirmedPassword()
-    {
-        $user = $this->createUser(['password' => Hash::make('secret123')]);
-        $this->actingAs($user);
-        Guardian::markPasswordConfirmed();
+uses(LogsInForTheLivewireSetup::class);
 
-        return $user;
-    }
+pest()->group('livewire');
 
-    public function test_it_renders_for_authenticated_users(): void
-    {
-        $this->authenticatedUserWithConfirmedPassword();
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))]);
+});
 
-        Livewire::test(TwoFactorSetup::class)->assertOk();
-    }
+it('renders for authenticated users', function () {
+    $this->authenticatedUserWithConfirmedPassword();
 
-    public function test_prepare_generates_a_pending_secret(): void
-    {
-        $this->authenticatedUserWithConfirmedPassword();
+    Livewire::test(TwoFactorSetup::class)->assertOk();
+});
 
-        Livewire::test(TwoFactorSetup::class)
-            ->call('prepare')
-            ->assertSet('enabled', false)
-            ->assertSet('pending', true)
-            ->assertNotSet('secret', null);
-    }
+test('prepare generates a pending secret', function () {
+    $this->authenticatedUserWithConfirmedPassword();
 
-    protected function usingEmail(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(method: TwoFactorMethod::Email))];
-    }
+    Livewire::test(TwoFactorSetup::class)
+        ->call('prepare')
+        ->assertSet('enabled', false)
+        ->assertSet('pending', true)
+        ->assertNotSet('secret', null);
+});
 
-    #[WithFortresses('usingEmail')]
-    public function test_an_email_setup_keeps_its_secret_on_the_server(): void
-    {
-        Notification::fake();
-        $user = $this->authenticatedUserWithConfirmedPassword();
+test('enable activates two-factor and shows recovery codes', function () {
+    $user = $this->authenticatedUserWithConfirmedPassword();
 
-        $component = Livewire::test(TwoFactorSetup::class)
-            ->call('prepare')
-            ->assertSet('pending', true)
-            ->assertSet('secret', null)
-            ->assertSet('uri', null)
-            ->assertSet('qrSvg', null);
+    $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
+    $secret = $component->get('secret');
+    $code = app(Google2FA::class)->getCurrentOtp($secret);
 
-        $component->set('code', $this->lastDeliveredCode())->call('enable')->assertSet('pending', false);
+    $component->set('code', $code)->call('enable');
 
-        $this->assertTrue(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), Guardian::getCurrentOrDefaultFortress()));
-    }
+    expect($component->get('enabled'))->toBeTrue();
+    expect($component->get('recoveryCodes'))->toHaveCount(8);
 
-    public function test_enable_activates_two_factor_and_shows_recovery_codes(): void
-    {
-        $user = $this->authenticatedUserWithConfirmedPassword();
+    $fortress = Guardian::getCurrentOrDefaultFortress();
+    expect(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), $fortress))->toBeTrue();
+});
 
-        $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
-        $secret = $component->get('secret');
-        $code = app(Google2FA::class)->getCurrentOtp($secret);
+test('enable fails with an invalid code', function () {
+    $this->authenticatedUserWithConfirmedPassword();
 
-        $component->set('code', $code)->call('enable');
+    Livewire::test(TwoFactorSetup::class)
+        ->call('prepare')
+        ->set('code', '000000')
+        ->call('enable')
+        ->assertHasErrors('code');
+});
 
-        $this->assertTrue($component->get('enabled'));
-        $this->assertCount(8, $component->get('recoveryCodes'));
+test('disable deactivates two-factor', function () {
+    $user = $this->authenticatedUserWithConfirmedPassword();
 
-        $fortress = Guardian::getCurrentOrDefaultFortress();
-        $this->assertTrue(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), $fortress));
-    }
+    $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
+    $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
+    $component->set('code', $code)->call('enable');
 
-    public function test_enable_fails_with_an_invalid_code(): void
-    {
-        $this->authenticatedUserWithConfirmedPassword();
+    $component->call('disable');
 
-        Livewire::test(TwoFactorSetup::class)
-            ->call('prepare')
-            ->set('code', '000000')
-            ->call('enable')
-            ->assertHasErrors('code');
-    }
+    expect($component->get('enabled'))->toBeFalse();
 
-    public function test_disable_deactivates_two_factor(): void
-    {
-        $user = $this->authenticatedUserWithConfirmedPassword();
+    $fortress = Guardian::getCurrentOrDefaultFortress();
+    expect(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), $fortress))->toBeFalse();
+});
 
-        $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
-        $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
-        $component->set('code', $code)->call('enable');
+test('regenerate recovery codes returns a fresh set', function () {
+    $this->authenticatedUserWithConfirmedPassword();
 
-        $component->call('disable');
+    $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
+    $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
+    $component->set('code', $code)->call('enable');
 
-        $this->assertFalse($component->get('enabled'));
+    $firstCodes = $component->get('recoveryCodes');
 
-        $fortress = Guardian::getCurrentOrDefaultFortress();
-        $this->assertFalse(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), $fortress));
-    }
+    $component->call('regenerateRecoveryCodes');
 
-    public function test_regenerate_recovery_codes_returns_a_fresh_set(): void
-    {
-        $this->authenticatedUserWithConfirmedPassword();
+    expect($component->get('recoveryCodes'))->not->toBe($firstCodes);
+    expect($component->get('recoveryCodes'))->toHaveCount(8);
+});
 
-        $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
-        $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
-        $component->set('code', $code)->call('enable');
+test('revoke trusted device removes it from the list', function () {
+    $user = $this->authenticatedUserWithConfirmedPassword();
 
-        $firstCodes = $component->get('recoveryCodes');
+    $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
+    $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
+    $component->set('code', $code)->call('enable');
 
-        $component->call('regenerateRecoveryCodes');
+    $fortress = Guardian::getCurrentOrDefaultFortress();
+    $issued = (new TrustedDevices)->issue($fortress, $user->fresh(), 30);
 
-        $this->assertNotSame($firstCodes, $component->get('recoveryCodes'));
-        $this->assertCount(8, $component->get('recoveryCodes'));
-    }
+    $component->call('revokeTrustedDevice', $issued['id']);
 
-    public function test_revoke_trusted_device_removes_it_from_the_list(): void
-    {
-        $user = $this->authenticatedUserWithConfirmedPassword();
+    $this->assertDatabaseHas('guardian_two_factor_trusted_devices', ['id' => $issued['id']]);
+    expect(DB::table('guardian_two_factor_trusted_devices')->where('id', $issued['id'])->value('revoked_at'))->not->toBeNull();
+});
 
-        $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
-        $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
-        $component->set('code', $code)->call('enable');
+test('revoke all trusted devices clears them', function () {
+    $user = $this->authenticatedUserWithConfirmedPassword();
 
-        $fortress = Guardian::getCurrentOrDefaultFortress();
-        $issued = (new TrustedDevices)->issue($fortress, $user->fresh(), 30);
+    $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
+    $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
+    $component->set('code', $code)->call('enable');
 
-        $component->call('revokeTrustedDevice', $issued['id']);
+    $fortress = Guardian::getCurrentOrDefaultFortress();
+    $trustedDevices = new TrustedDevices;
+    $trustedDevices->issue($fortress, $user->fresh(), 30);
+    $trustedDevices->issue($fortress, $user->fresh(), 30);
 
-        $this->assertDatabaseHas('two_factor_trusted_devices', ['id' => $issued['id']]);
-        $this->assertNotNull(DB::table('two_factor_trusted_devices')->where('id', $issued['id'])->value('revoked_at'));
-    }
+    $component->call('revokeAllTrustedDevices');
 
-    public function test_revoke_all_trusted_devices_clears_them(): void
-    {
-        $user = $this->authenticatedUserWithConfirmedPassword();
-
-        $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
-        $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
-        $component->set('code', $code)->call('enable');
-
-        $fortress = Guardian::getCurrentOrDefaultFortress();
-        $trustedDevices = new TrustedDevices;
-        $trustedDevices->issue($fortress, $user->fresh(), 30);
-        $trustedDevices->issue($fortress, $user->fresh(), 30);
-
-        $component->call('revokeAllTrustedDevices');
-
-        $this->assertCount(0, $trustedDevices->list($fortress, $user->fresh()));
-    }
-}
+    expect($trustedDevices->list($fortress, $user->fresh()))->toHaveCount(0);
+});

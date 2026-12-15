@@ -5,59 +5,53 @@ namespace Datalogix\GuardianTwoFactor\Tests\Feature\Framework\Inertia;
 use Datalogix\Guardian\Fortress;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\Hash;
-use PHPUnit\Framework\Attributes\Group;
 use PragmaRX\Google2FA\Google2FA;
 
-#[Group('inertia')]
-class TwoFactorSetupAccessTest extends InertiaTestCase
+use function Orchestra\Testbench\Pest\defineEnvironment;
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->inertia()->basic()->emailVerification(isRequired: true)->plugin(TwoFactorPlugin::make(requireSetupOnLogin: true))]);
+});
+
+function finishSetupWhileLoggingIn(): void
 {
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->inertia()->basic()->emailVerification(isRequired: true)->plugin(TwoFactorPlugin::make(requireSetupOnLogin: true))];
-    }
+    test()->createUser(['email' => 'setup@example.com', 'password' => Hash::make('secret123'), 'email_verified_at' => null]);
 
-    public function test_a_signed_in_user_goes_through_the_middleware_of_the_account_pages(): void
-    {
-        $this->actingAs($this->createUser(['email_verified_at' => null]));
+    test()->inertiaPost('/login', ['identifier' => 'setup@example.com', 'password' => 'secret123'])
+        ->assertRedirect(url('/two-factor/setup'));
 
-        $this->inertiaGet('/two-factor/setup')->assertRedirect(url('/email-verification/prompt'));
-    }
+    test()->inertiaPost('/two-factor/setup/prepare')->assertRedirect();
+    $secret = test()->inertiaGet('/two-factor/setup')->json('props.secret');
 
-    public function test_the_recovery_codes_are_shown_before_the_e_mail_verification_takes_over(): void
-    {
-        $this->finishSetupWhileSigningIn();
-
-        $page = $this->inertiaGet('/two-factor/setup');
-
-        $this->assertPage($page, 'Guardian/TwoFactorSetup', ['awaitingContinueAfterSetup' => true]);
-        $this->assertCount(8, $page->json('props.recoveryCodes'));
-
-        $this->from('/two-factor/setup')->inertiaPost('/two-factor/setup/continue')
-            ->assertRedirect(url('/email-verification/prompt'));
-    }
-
-    public function test_leaving_the_page_without_continuing_ends_the_continue_step(): void
-    {
-        $this->finishSetupWhileSigningIn();
-
-        $this->assertPage($this->inertiaGet('/two-factor/setup'), 'Guardian/TwoFactorSetup', ['awaitingContinueAfterSetup' => true]);
-
-        $this->get('/email-verification/prompt');
-
-        $this->inertiaGet('/two-factor/setup')->assertRedirect(url('/email-verification/prompt'));
-    }
-
-    protected function finishSetupWhileSigningIn(): void
-    {
-        $this->createUser(['email' => 'setup@example.com', 'password' => Hash::make('secret123'), 'email_verified_at' => null]);
-
-        $this->inertiaPost('/login', ['login' => 'setup@example.com', 'password' => 'secret123'])
-            ->assertRedirect(url('/two-factor/setup'));
-
-        $this->inertiaPost('/two-factor/setup/prepare')->assertRedirect();
-        $secret = $this->inertiaGet('/two-factor/setup')->json('props.secret');
-
-        $this->inertiaPost('/two-factor/setup/enable', ['code' => app(Google2FA::class)->getCurrentOtp($secret)])
-            ->assertRedirect();
-    }
+    test()->inertiaPost('/two-factor/setup/enable', ['code' => app(Google2FA::class)->getCurrentOtp($secret)])
+        ->assertRedirect();
 }
+
+test('a logged in user goes through the middleware of the account pages', function () {
+    $this->actingAs($this->createUser(['email_verified_at' => null]));
+
+    $this->inertiaGet('/two-factor/setup')->assertRedirect(url('/email-verification/prompt'));
+});
+
+test('the recovery codes are shown before the e-mail verification takes over', function () {
+    finishSetupWhileLoggingIn();
+
+    $page = $this->inertiaGet('/two-factor/setup');
+
+    $this->assertInertiaPage($page, 'Guardian/TwoFactorSetup', ['awaitingContinueAfterSetup' => true]);
+    expect($page->json('props.recoveryCodes'))->toHaveCount(8);
+
+    $this->from('/two-factor/setup')->inertiaPost('/two-factor/setup/continue')
+        ->assertRedirect(url('/email-verification/prompt'));
+});
+
+test('leaving the page without continuing keeps the log in waiting', function () {
+    finishSetupWhileLoggingIn();
+
+    $this->assertInertiaPage($this->inertiaGet('/two-factor/setup'), 'Guardian/TwoFactorSetup', ['awaitingContinueAfterSetup' => true]);
+
+    $this->get('/email-verification/prompt');
+
+    $this->assertGuest();
+    $this->assertInertiaPage($this->inertiaGet('/two-factor/setup'), 'Guardian/TwoFactorSetup', ['awaitingContinueAfterSetup' => true, 'recoveryCodes' => []]);
+});

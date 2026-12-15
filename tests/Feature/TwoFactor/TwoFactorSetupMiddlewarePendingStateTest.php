@@ -3,36 +3,39 @@
 namespace Datalogix\GuardianTwoFactor\Tests\Feature\TwoFactor;
 
 use Datalogix\Guardian\Fortress;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 
-class TwoFactorSetupMiddlewarePendingStateTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(requireSetupOnLogin: true))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_the_setup_page_is_reachable_by_an_unauthenticated_user_with_a_pending_setup(): void
-    {
-        $user = $this->createUser();
-        TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: true);
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(requireSetupOnLogin: true))]);
+});
 
-        $response = $this->get('/two-factor/setup');
+test('the setup page is reachable by an unauthenticated user with a pending setup', function () {
+    $user = $this->createUser();
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: true);
 
-        $response->assertOk();
-    }
+    $response = $this->get('/two-factor/setup');
 
-    public function test_the_setup_page_redirects_and_clears_state_for_a_deleted_pending_user(): void
-    {
-        $user = $this->createUser();
-        TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: true);
-        $user->delete();
+    $response->assertOk();
+});
 
-        $response = $this->get('/two-factor/setup');
+test('the setup page redirects and clears state for a deleted pending user', function () {
+    $user = $this->createUser();
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: true);
+    $user->delete();
 
-        $response->assertRedirect();
-        $this->assertStringContainsString('/login', $response->headers->get('Location'));
-        $this->assertFalse(TwoFactorPlugin::get()->hasPendingTwoFactorSetup());
-    }
-}
+    $response = $this->get('/two-factor/setup');
+
+    $response->assertRedirect();
+    expect($response->headers->get('Location'))->toContain('/login');
+    expect(TwoFactorPlugin::get()->hasPendingTwoFactorSetup())->toBeFalse();
+});
+
+test('the setup page refuses a user blocked since logging in', function () {
+    $user = $this->createUser();
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: true);
+    $user->forceFill(['can_access' => false])->save();
+
+    $this->get('/two-factor/setup')->assertForbidden();
+});

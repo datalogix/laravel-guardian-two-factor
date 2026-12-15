@@ -5,12 +5,14 @@ namespace Datalogix\GuardianTwoFactor\Framework\Livewire\Pages;
 use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
 use Datalogix\Guardian\Framework\Livewire\Pages\Page;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlowResult;
+use Datalogix\Guardian\Support\Routing\Redirector;
 use Datalogix\GuardianTwoFactor\Actions\DisableTwoFactor;
 use Datalogix\GuardianTwoFactor\Actions\EnableTwoFactor;
 use Datalogix\GuardianTwoFactor\Actions\PrepareTwoFactorSetup;
 use Datalogix\GuardianTwoFactor\Actions\RegenerateTwoFactorRecoveryCodes;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
+use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorDeliveryException;
 use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorSetupException;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSetupContext;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
@@ -30,6 +32,20 @@ class TwoFactorSetup extends Page
     public bool $secretUnreadable = false;
 
     public string $code = '';
+
+    /**
+     * The number an SMS setup sends its code to: null when the field is emptied.
+     */
+    public ?string $phone = null;
+
+    #[Locked]
+    public bool $asksForPhone = false;
+
+    /**
+     * The number SMS codes go to, while two-factor by SMS is on.
+     */
+    #[Locked]
+    public ?string $maskedPhone = null;
 
     /**
      * Started setups by e-mail or SMS show no secret, so it does not tell them.
@@ -55,9 +71,11 @@ class TwoFactorSetup extends Page
     #[Locked]
     public int $recoveryCodesCount = 0;
 
+    /** @var list<string> */
     #[Locked]
     public array $recoveryCodes = [];
 
+    /** @var array<int, array<string, mixed>> */
     #[Locked]
     public array $trustedDevices = [];
 
@@ -85,13 +103,17 @@ class TwoFactorSetup extends Page
 
         $this->syncState();
 
+        $this->awaitingContinueAfterSetup = TwoFactorPlugin::get()->hasFinishedPendingTwoFactorSetup();
         $this->method = $this->setup()->method();
+        $this->phone = $this->setup()->phoneToFill($this->setup()->user());
 
-        if (! $this->enabled) {
-            $this->buildPendingSetupData();
-        }
+        // Also while it is on: changing the number of SMS is a setup too.
+        $this->buildPendingSetupData();
     }
 
+    /**
+     * @return mixed
+     */
     public function prepare()
     {
         $user = $this->setup()->authorizedUser();
@@ -101,12 +123,11 @@ class TwoFactorSetup extends Page
         }
 
         try {
-            $setup = app(PrepareTwoFactorSetup::class)($user, $this->method);
+            $setup = app(PrepareTwoFactorSetup::class)($user, $this->method, $this->asksForPhone ? (string) $this->phone : null);
         } catch (PasswordConfirmationException $exception) {
             return $this->setup()->redirectToPasswordConfirmation($exception);
-        } catch (TwoFactorSetupException $exception) {
-            // Not under the code field: there is none until a setup is started, and the code is not what was refused.
-            $this->notifyFailure($exception);
+        } catch (TwoFactorSetupException|TwoFactorDeliveryException $exception) {
+            $this->showSetupFailure($exception);
 
             return;
         }
@@ -116,6 +137,36 @@ class TwoFactorSetup extends Page
         $this->enabled = false;
     }
 
+    /**
+     * A new SMS setup for another number, which takes the place of the one confirmed once its code is.
+     *
+     * @return mixed
+     */
+    public function changePhone()
+    {
+        $user = $this->setup()->authorizedUser(requireAuthenticated: true);
+
+        if (! $user || $this->maskedPhone === null) {
+            return;
+        }
+
+        try {
+            $setup = app(PrepareTwoFactorSetup::class)($user, TwoFactorMethod::Sms, (string) $this->phone);
+        } catch (PasswordConfirmationException $exception) {
+            return $this->setup()->redirectToPasswordConfirmation($exception);
+        } catch (TwoFactorSetupException|TwoFactorDeliveryException $exception) {
+            $this->showSetupFailure($exception);
+
+            return;
+        }
+
+        $this->showPendingSetup(TwoFactorMethod::from($setup['method']), $setup['secret'], $setup['uri'], $setup['qr_svg']);
+        $this->code = '';
+    }
+
+    /**
+     * @return mixed
+     */
     public function enable()
     {
         return $this->forgettingSecrets(function () {
@@ -124,8 +175,6 @@ class TwoFactorSetup extends Page
             if (! $user) {
                 return;
             }
-
-            $wasPendingSetup = TwoFactorPlugin::get()->hasPendingTwoFactorSetup();
 
             $action = app(EnableTwoFactor::class);
             $data = $this->validate($action::rules());
@@ -143,26 +192,32 @@ class TwoFactorSetup extends Page
 
             $this->syncState();
 
-            $this->awaitingContinueAfterSetup = $wasPendingSetup;
+            $this->awaitingContinueAfterSetup = TwoFactorPlugin::get()->hasFinishedPendingTwoFactorSetup();
         }, 'code');
     }
 
+    /**
+     * @return mixed
+     */
     public function continueAfterSetup()
     {
-        if (! Guardian::isAuthenticated()) {
-            return Redirector::redirectToLogin();
-        }
-
         if (! $this->awaitingContinueAfterSetup) {
             return;
         }
 
-        return app(Guardian::getLoginFeature()->getResponse());
+        $result = TwoFactorPlugin::get()->completePendingTwoFactorSetupLogin();
+
+        return $result instanceof PostAuthenticationFlowResult
+            ? $result->toResponse(Guardian::getLoginFeature()->getResponse())
+            : Redirector::redirectToLogin();
     }
 
+    /**
+     * @return mixed
+     */
     public function disable()
     {
-        // Not while signing in: the pending sign-in proved only the first factor.
+        // Not while logging in: the pending login proved only the first factor.
         $user = $this->setup()->authorizedUser(requireAuthenticated: true);
 
         if (! $user) {
@@ -174,20 +229,22 @@ class TwoFactorSetup extends Page
         } catch (PasswordConfirmationException $exception) {
             return $this->setup()->redirectToPasswordConfirmation($exception);
         } catch (TwoFactorSetupException $exception) {
-            $this->notifyFailure($exception);
+            $this->flashFailure($exception);
 
             return;
         }
 
         $this->resetPendingSetupFields();
-        $this->awaitingContinueAfterSetup = false;
 
         $this->syncState();
     }
 
+    /**
+     * @return mixed
+     */
     public function regenerateRecoveryCodes()
     {
-        // Not while signing in: the pending sign-in proved only the first factor.
+        // Not while logging in: the pending login proved only the first factor.
         $user = $this->setup()->authorizedUser(requireAuthenticated: true);
 
         if (! $user) {
@@ -199,7 +256,7 @@ class TwoFactorSetup extends Page
         } catch (PasswordConfirmationException $exception) {
             return $this->setup()->redirectToPasswordConfirmation($exception);
         } catch (TwoFactorSetupException $exception) {
-            $this->notifyFailure($exception);
+            $this->flashFailure($exception);
 
             return;
         }
@@ -246,6 +303,8 @@ class TwoFactorSetup extends Page
         $this->enabled = $summary['enabled'];
         $this->secretUnreadable = $summary['secretUnreadable'];
         $this->canDisable = $summary['canDisable'];
+        $this->maskedPhone = $this->setup()->maskedPhone($this->setup()->user());
+        $this->asksForPhone = TwoFactorPlugin::get()->asksForTwoFactorPhone() && $this->setup()->method() === TwoFactorMethod::Sms;
 
         if (! $this->enabled || $this->secretUnreadable) {
             $this->resetTwoFactorRecoveryState();
@@ -298,6 +357,19 @@ class TwoFactorSetup extends Page
         $this->secret = $forApp ? $secret : null;
         $this->uri = $forApp ? $uri : null;
         $this->qrSvg = $forApp ? $qrSvg : null;
+    }
+
+    /**
+     * Under its field for the number; otherwise not under the code field: there is none until a setup is started.
+     */
+    protected function showSetupFailure(TwoFactorSetupException|TwoFactorDeliveryException $exception): void
+    {
+        // A code that could not be sent leaves no setup.
+        if ($exception instanceof TwoFactorDeliveryException) {
+            $this->resetPendingSetupFields();
+        }
+
+        array_key_exists('phone', $exception->errors()) ? throw $exception : $this->flashFailure($exception);
     }
 
     protected function resetPendingSetupFields(): void

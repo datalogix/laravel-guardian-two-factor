@@ -9,11 +9,6 @@ use Datalogix\GuardianTwoFactor\Http\Responses\TwoFactorChallengeResponse;
 
 class TwoFactorChallengeFeature extends Feature
 {
-    protected function defaultRouteAction()
-    {
-        return $this->resolveComponent('two-factor-challenge');
-    }
-
     protected function defaultRouteSlug(): string
     {
         return 'two-factor/challenge';
@@ -34,7 +29,7 @@ class TwoFactorChallengeFeature extends Feature
         return 5;
     }
 
-    protected function pageName(): string
+    protected function page(): string
     {
         return 'two-factor-challenge';
     }

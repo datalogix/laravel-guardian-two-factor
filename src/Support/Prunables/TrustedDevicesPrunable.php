@@ -12,7 +12,7 @@ class TrustedDevicesPrunable implements Prunable
         return app(TrustedDevices::class)->prune($days ?? (int) (config('guardian-two-factor.prune.trusted_devices_days') ?? 30));
     }
 
-    public function describe(int $count): string
+    public function describeCount(int $count): string
     {
         return "{$count} trusted device(s)";
     }

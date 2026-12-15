@@ -11,129 +11,118 @@ use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
-use PHPUnit\Framework\Attributes\Group;
 use PragmaRX\Google2FA\Google2FA;
 
-/**
- * Without the route middleware, so the controllers' own guards run.
- */
-#[Group('inertia')]
-class TwoFactorControllersEdgeCasesTest extends InertiaTestCase
+use function Orchestra\Testbench\Pest\defineEnvironment;
+
+// Without the route middleware, so the controllers' own guards run.
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->inertia()->basic()->plugin(TwoFactorPlugin::make())]);
+});
+
+function controller(): TwoFactorSetupController
 {
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->inertia()->basic()->plugin(TwoFactorPlugin::make())];
-    }
-
-    protected function controller(): TwoFactorSetupController
-    {
-        return app(TwoFactorSetupController::class);
-    }
-
-    protected function signIn()
-    {
-        $user = $this->createUser(['password' => Hash::make('secret123')]);
-
-        $this->actingAs($user);
-        Guardian::markPasswordConfirmed();
-
-        return $user;
-    }
-
-    protected function enableTwoFactor(): void
-    {
-        $this->inertiaPost('/two-factor/setup/prepare');
-
-        $secret = $this->inertiaGet('/two-factor/setup')->json('props.secret');
-
-        $this->inertiaPost('/two-factor/setup/enable', ['code' => app(Google2FA::class)->getCurrentOtp($secret)]);
-    }
-
-    protected function letTheConfirmationGoStale(): void
-    {
-        Guardian::markPasswordConfirmed(time() - 86400);
-    }
-
-    protected function assertSendsToThePasswordConfirmation($response): void
-    {
-        $response->assertRedirect(url('/confirm-password'));
-
-        $this->assertSame(url('/two-factor/setup'), session('url.intended'));
-    }
-
-    protected function assertRedirectsTo(string $url, mixed $response): void
-    {
-        $this->assertInstanceOf(RedirectResponse::class, $response);
-        $this->assertSame($url, $response->getTargetUrl());
-    }
-
-    public function test_the_challenge_sends_a_visitor_without_a_pending_challenge_to_the_login(): void
-    {
-        $response = app(TwoFactorChallengeController::class)(Request::create('/two-factor/challenge'));
-
-        $this->assertRedirectsTo(url('/login'), $response);
-    }
-
-    public function test_the_setup_sends_a_guest_to_the_login(): void
-    {
-        $response = $this->controller()(Request::create('/two-factor/setup'));
-
-        $this->assertRedirectsTo(url('/login'), $response);
-    }
-
-    public function test_continuing_sends_a_guest_to_the_login(): void
-    {
-        $response = $this->controller()->continueAfterSetup(Request::create('/two-factor/setup/continue', 'POST'));
-
-        $this->assertRedirectsTo(url('/login'), $response);
-    }
-
-    public function test_the_actions_leave_everything_as_it_is_when_there_is_nobody_to_act_for(): void
-    {
-        $controller = $this->controller();
-
-        $this->assertInstanceOf(RedirectResponse::class, $controller->prepare());
-        $this->assertInstanceOf(RedirectResponse::class, $controller->enable(Request::create('/', 'POST', ['code' => '123456'])));
-        $this->assertInstanceOf(RedirectResponse::class, $controller->disable());
-        $this->assertInstanceOf(RedirectResponse::class, $controller->regenerateRecoveryCodes());
-
-        $this->assertNull(TwoFactorPlugin::get()->getTwoFactorSetupSession());
-        $this->assertGuest();
-    }
-
-    public function test_enabling_asks_for_the_password_again_when_the_confirmation_is_stale(): void
-    {
-        $user = $this->signIn();
-        $this->inertiaPost('/two-factor/setup/prepare');
-        $secret = $this->inertiaGet('/two-factor/setup')->json('props.secret');
-
-        $this->letTheConfirmationGoStale();
-
-        $this->assertSendsToThePasswordConfirmation(
-            $this->inertiaPost('/two-factor/setup/enable', ['code' => app(Google2FA::class)->getCurrentOtp($secret)])
-        );
-        $this->assertFalse(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), Guardian::getCurrentOrDefaultFortress()));
-    }
-
-    public function test_disabling_asks_for_the_password_again_when_the_confirmation_is_stale(): void
-    {
-        $user = $this->signIn();
-        $this->enableTwoFactor();
-
-        $this->letTheConfirmationGoStale();
-
-        $this->assertSendsToThePasswordConfirmation($this->inertiaDelete('/two-factor/setup'));
-        $this->assertTrue(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), Guardian::getCurrentOrDefaultFortress()));
-    }
-
-    public function test_regenerating_the_recovery_codes_asks_for_the_password_again_when_the_confirmation_is_stale(): void
-    {
-        $this->signIn();
-        $this->enableTwoFactor();
-
-        $this->letTheConfirmationGoStale();
-
-        $this->assertSendsToThePasswordConfirmation($this->inertiaPost('/two-factor/setup/recovery-codes'));
-        $this->assertNull(session(TwoFactorSetupController::RECOVERY_CODES_FLASH));
-    }
+    return app(TwoFactorSetupController::class);
 }
+
+function loginUser()
+{
+    $user = test()->createUser(['password' => Hash::make('secret123')]);
+
+    test()->actingAs($user);
+    Guardian::markPasswordConfirmed();
+
+    return $user;
+}
+
+function enableTwoFactorThroughThePages(): void
+{
+    test()->inertiaPost('/two-factor/setup/prepare');
+
+    $secret = test()->inertiaGet('/two-factor/setup')->json('props.secret');
+
+    test()->inertiaPost('/two-factor/setup/enable', ['code' => app(Google2FA::class)->getCurrentOtp($secret)]);
+}
+
+function letTheConfirmationGoStale(): void
+{
+    Guardian::markPasswordConfirmed(time() - 86400);
+}
+
+function assertSendsToThePasswordConfirmation($response): void
+{
+    $response->assertRedirect(url('/confirm-password'));
+
+    test()->assertSame(url('/two-factor/setup'), session('url.intended'));
+}
+
+function assertRedirectsTo(string $url, mixed $response): void
+{
+    test()->assertInstanceOf(RedirectResponse::class, $response);
+    test()->assertSame($url, $response->getTargetUrl());
+}
+
+test('the challenge sends a visitor without a pending challenge to the login', function () {
+    $response = app(TwoFactorChallengeController::class)(Request::create('/two-factor/challenge'));
+
+    assertRedirectsTo(url('/login'), $response);
+});
+
+test('the setup sends a guest to the login', function () {
+    $response = controller()(Request::create('/two-factor/setup'));
+
+    assertRedirectsTo(url('/login'), $response);
+});
+
+test('continuing sends a guest to the login', function () {
+    $response = controller()->continueAfterSetup(Request::create('/two-factor/setup/continue', 'POST'));
+
+    assertRedirectsTo(url('/login'), $response);
+});
+
+test('the actions leave everything as it is when there is nobody to act for', function () {
+    $controller = controller();
+
+    expect($controller->prepare(Request::create('/', 'POST')))->toBeInstanceOf(RedirectResponse::class);
+    expect($controller->changePhone(Request::create('/', 'POST', ['phone' => '+15551234567'])))->toBeInstanceOf(RedirectResponse::class);
+    expect($controller->enable(Request::create('/', 'POST', ['code' => '123456'])))->toBeInstanceOf(RedirectResponse::class);
+    expect($controller->disable())->toBeInstanceOf(RedirectResponse::class);
+    expect($controller->regenerateRecoveryCodes())->toBeInstanceOf(RedirectResponse::class);
+
+    expect(TwoFactorPlugin::get()->getTwoFactorSetupSession())->toBeNull();
+    $this->assertGuest();
+});
+
+test('enabling asks for the password again when the confirmation is stale', function () {
+    $user = loginUser();
+    $this->inertiaPost('/two-factor/setup/prepare');
+    $secret = $this->inertiaGet('/two-factor/setup')->json('props.secret');
+
+    letTheConfirmationGoStale();
+
+    assertSendsToThePasswordConfirmation(
+        $this->inertiaPost('/two-factor/setup/enable', ['code' => app(Google2FA::class)->getCurrentOtp($secret)])
+    );
+    expect(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), Guardian::getCurrentOrDefaultFortress()))->toBeFalse();
+});
+
+test('disabling asks for the password again when the confirmation is stale', function () {
+    $user = loginUser();
+    enableTwoFactorThroughThePages();
+
+    letTheConfirmationGoStale();
+
+    assertSendsToThePasswordConfirmation($this->inertiaDelete('/two-factor/setup'));
+    expect(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), Guardian::getCurrentOrDefaultFortress()))->toBeTrue();
+});
+
+test('regenerating the recovery codes asks for the password again when the confirmation is stale', function () {
+    loginUser();
+    enableTwoFactorThroughThePages();
+
+    letTheConfirmationGoStale();
+
+    assertSendsToThePasswordConfirmation($this->inertiaPost('/two-factor/setup/recovery-codes'));
+    expect(session(TwoFactorSetupController::RECOVERY_CODES_FLASH))->toBeNull();
+});

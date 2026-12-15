@@ -5,6 +5,7 @@ namespace Datalogix\GuardianTwoFactor\Support\TwoFactor;
 use Closure;
 use Datalogix\Guardian\Fortress;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
+use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorConfigurationException;
 use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorDeliveryException;
 use Datalogix\GuardianTwoFactor\Notifications\TwoFactorCodeNotification;
 use Datalogix\GuardianTwoFactor\Notifications\TwoFactorSmsCodeNotification;
@@ -62,12 +63,15 @@ class TwoFactorDeliveryManager
             return;
         }
 
-        if (class_exists('Illuminate\\Notifications\\Messages\\VonageMessage')) {
+        if (TwoFactorSmsCodeNotification::vonageMessageClass() !== null) {
             Notification::route('vonage', $recipient)
                 ->notify(app(TwoFactorSmsCodeNotification::class, ['code' => $code, 'context' => $context]));
 
             return;
         }
+
+        // What is missing is for whoever runs the application: the user is only told the code can't be sent.
+        report(TwoFactorConfigurationException::smsWithoutChannel($fortress->getId()));
 
         throw TwoFactorDeliveryException::unavailableMethod(TwoFactorMethod::Sms);
     }
@@ -77,7 +81,7 @@ class TwoFactorDeliveryManager
         if (method_exists($user, 'getEmailForVerification')) {
             $email = $user->getEmailForVerification();
 
-            if (is_string($email) && filled($email)) {
+            if (filled($email)) {
                 return $email;
             }
         }
@@ -93,6 +97,12 @@ class TwoFactorDeliveryManager
             $resolved = $resolveSmsRecipientUsing($user, $fortress);
 
             return is_string($resolved) && filled($resolved) ? $resolved : null;
+        }
+
+        $confirmed = app(TwoFactorUser::class)->getTwoFactorPhone($user);
+
+        if ($confirmed !== null) {
+            return $confirmed;
         }
 
         foreach (['phone_number', 'phone'] as $attribute) {

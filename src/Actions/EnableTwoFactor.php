@@ -3,14 +3,13 @@
 namespace Datalogix\GuardianTwoFactor\Actions;
 
 use Datalogix\Guardian\Actions\Concerns\HasRateLimiter;
-use Datalogix\Guardian\Actions\Contracts\HasValidationRules;
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorPasswordConfirmationException;
 use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorSetupException;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSetupManager;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 
-class EnableTwoFactor implements HasValidationRules
+class EnableTwoFactor
 {
     use HasRateLimiter;
 
@@ -18,6 +17,10 @@ class EnableTwoFactor implements HasValidationRules
         protected TwoFactorSetupManager $setupManager,
     ) {}
 
+    /**
+     * @param  array<string, mixed>  $data
+     * @return list<string>
+     */
     public function __invoke(object $user, array $data = []): array
     {
         if (Guardian::isAuthenticated() && ! Guardian::passwordWasRecentlyConfirmed()) {
@@ -25,11 +28,11 @@ class EnableTwoFactor implements HasValidationRules
         }
 
         return $this->throttleAction(
-            fn () => $this->setupManager->enableFromPendingSetup(
+            fn (): array => $this->setupManager->enableFromPendingSetup(
                 user: $user,
                 code: (string) ($data['code'] ?? ''),
             ),
-            fn (int $seconds) => throw TwoFactorSetupException::rateLimited($seconds),
+            fn (int $seconds): never => throw TwoFactorSetupException::rateLimited($seconds),
             $this->userKey($user),
             TwoFactorPlugin::get()->getTwoFactorSetupFeature()->getMaxAttempts(),
             includeIp: false,
@@ -37,6 +40,9 @@ class EnableTwoFactor implements HasValidationRules
         );
     }
 
+    /**
+     * @return array<string, list<string>>
+     */
     public static function rules(): array
     {
         return [

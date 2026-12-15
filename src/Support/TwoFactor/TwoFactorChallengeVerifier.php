@@ -44,6 +44,7 @@ class TwoFactorChallengeVerifier
                 && $this->deliveredCodes->verify(TwoFactorPlugin::for($fortress)->getTwoFactorChallengeSessionKey(), $code, TwoFactorPlugin::for($fortress)->getTwoFactorChallengeExpireSeconds());
         }
 
+        /** @var Model&Authenticatable $user */
         return $this->claimTotp($user, $secret, $code);
     }
 

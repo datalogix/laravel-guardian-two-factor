@@ -4,14 +4,13 @@ namespace Datalogix\GuardianTwoFactor\Support\TwoFactor;
 
 use Datalogix\Guardian\Exceptions\PasswordConfirmationException;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Database\UserAttributes;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorSecretDecryptionException;
 use Datalogix\GuardianTwoFactor\Http\Concerns\ChecksTwoFactorSetupAccess;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Session;
 
 class TwoFactorSetupContext
 {
@@ -160,16 +159,42 @@ class TwoFactorSetupContext
         return ['method' => $method, 'secret' => $secret, 'uri' => $uri, 'qrSvg' => $this->qrCode->svg($uri)];
     }
 
-    public function redirectToPasswordConfirmation(PasswordConfirmationException $exception)
+    /**
+     * The number SMS codes go to, masked, while two-factor by SMS is on: to change it, a new setup confirms another.
+     */
+    public function maskedPhone(?object $user): ?string
     {
-        $url = Guardian::passwordConfirmationUrl();
-
-        if (! $url) {
-            throw $exception;
+        if (! TwoFactorPlugin::get()->asksForTwoFactorPhone()) {
+            return null;
         }
 
-        Session::put('url.intended', TwoFactorPlugin::get()->twoFactorSetupUrl());
+        try {
+            $enabledBySms = $this->twoFactorUser->hasTwoFactorEnabled($user, Guardian::getCurrentOrDefaultFortress())
+                && $this->twoFactorUser->getTwoFactorMethod($user, Guardian::getCurrentOrDefaultFortress()) === TwoFactorMethod::Sms;
+        } catch (TwoFactorSecretDecryptionException) {
+            return null;
+        }
 
-        return Redirector::redirect($url);
+        return $enabledBySms ? PhoneNumber::mask($this->twoFactorUser->getTwoFactorPhone($user)) : null;
+    }
+
+    /**
+     * What the field of the number starts with: the confirmed one, or one the application keeps.
+     */
+    public function phoneToFill(?object $user): string
+    {
+        $phone = $this->twoFactorUser->getTwoFactorPhone($user);
+
+        foreach (['phone_number', 'phone'] as $attribute) {
+            $value = $user instanceof Model ? UserAttributes::get($user, $attribute) : null;
+            $phone ??= is_string($value) && filled($value) ? $value : null;
+        }
+
+        return (string) $phone;
+    }
+
+    public function redirectToPasswordConfirmation(PasswordConfirmationException $exception): mixed
+    {
+        return Guardian::redirectToPasswordConfirmation($exception, TwoFactorPlugin::get()->getTwoFactorSetupUrl() ?? throw $exception);
     }
 }

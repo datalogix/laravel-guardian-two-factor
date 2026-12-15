@@ -2,27 +2,21 @@
 
 namespace Datalogix\GuardianTwoFactor\Tests\Feature;
 
-use Datalogix\Guardian\Enums\AccountEvent;
 use Datalogix\Guardian\Fortress;
-use Datalogix\Guardian\Support\EventTypes;
+use Datalogix\Guardian\Support\Registries\EventTypes;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorAccountEvent;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 
-class EventTypesTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_the_core_types_are_registered(): void
-    {
-        $types = app(EventTypes::class);
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())]);
+});
 
-        $this->assertSame(AccountEvent::LoginSucceeded, $types->accountEvent('login_succeeded'));
-        $this->assertSame(TwoFactorAccountEvent::RecoveryCodeUsed, $types->accountEvent('recovery_code_used'));
-        $this->assertSame(TwoFactorAccountEvent::TwoFactorFailures, $types->accountEventFrom('two_factor_failures'));
-        $this->assertNull($types->accountEvent('plan_changed'));
-    }
-}
+test('the two-factor account events are registered', function () {
+    $types = app(EventTypes::class);
+
+    expect($types->getAccountEvent('two_factor_recovery_code_used'))->toBe(TwoFactorAccountEvent::TwoFactorRecoveryCodeUsed);
+    expect($types->accountEventFrom('two_factor_failures'))->toBe(TwoFactorAccountEvent::TwoFactorFailures);
+    expect($types->getAccountEvent('plan_changed'))->toBeNull();
+});

@@ -2,62 +2,55 @@
 
 namespace Datalogix\GuardianTwoFactor\Tests\Feature\Framework\Inertia;
 
+use Datalogix\Guardian\Enums\Framework;
 use Datalogix\Guardian\Fortress;
-use Datalogix\Guardian\Framework\Inertia\InertiaAdapter;
+use Datalogix\Guardian\Framework\FrameworkResolver;
 use Datalogix\GuardianTwoFactor\Framework\Inertia\Controllers\TwoFactorChallengeController;
 use Datalogix\GuardianTwoFactor\Framework\Inertia\Controllers\TwoFactorSetupController;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\Route;
-use PHPUnit\Framework\Attributes\Group;
 
-#[Group('inertia')]
-class InertiaRoutesTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [
-            Fortress::make()->inertia()->basic()->plugin(TwoFactorPlugin::make()),
-        ];
+use function Orchestra\Testbench\Pest\defineEnvironment;
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [
+        Fortress::make()->inertia()->basic()->plugin(TwoFactorPlugin::make()),
+    ]);
+});
+
+test('pages get their submit endpoint', function () {
+    $submit = Route::getRoutes()->getByName('auth.two-factor.challenge.submit');
+
+    $this->assertNotNull($submit, 'auth.two-factor.challenge.submit is not registered');
+    expect($submit->methods())->toBe(['POST']);
+    expect($submit->getActionName())->toBe(TwoFactorChallengeController::class.'@submit');
+});
+
+test('two-factor setup registers all of its endpoints', function () {
+    foreach (array_keys(TwoFactorSetupController::endpoints()) as $endpoint) {
+        $this->assertNotNull(
+            Route::getRoutes()->getByName("auth.two-factor.setup.{$endpoint}"),
+            "auth.two-factor.setup.{$endpoint} is not registered"
+        );
     }
 
-    public function test_pages_get_their_submit_endpoint(): void
-    {
-        $submit = Route::getRoutes()->getByName('auth.two-factor.challenge.submit');
+    $destroy = Route::getRoutes()->getByName('auth.two-factor.setup.trusted-devices.destroy');
 
-        $this->assertNotNull($submit, 'auth.two-factor.challenge.submit is not registered');
-        $this->assertSame(['POST'], $submit->methods());
-        $this->assertSame(TwoFactorChallengeController::class.'@submit', $submit->getActionName());
-    }
+    expect($destroy->wheres)->toBe(['device' => '[0-9]+']);
+    expect($destroy->methods())->toBe(['DELETE']);
+});
 
-    public function test_two_factor_setup_registers_all_of_its_endpoints(): void
-    {
-        foreach (array_keys(TwoFactorSetupController::endpoints()) as $endpoint) {
-            $this->assertNotNull(
-                Route::getRoutes()->getByName("auth.two-factor.setup.{$endpoint}"),
-                "auth.two-factor.setup.{$endpoint} is not registered"
-            );
-        }
+test('endpoints keep the page middleware', function () {
+    $page = Route::getRoutes()->getByName('auth.two-factor.setup');
+    $prepare = Route::getRoutes()->getByName('auth.two-factor.setup.prepare');
 
-        $destroy = Route::getRoutes()->getByName('auth.two-factor.setup.trusted-devices.destroy');
+    expect($prepare->middleware())->toBe($page->middleware());
+});
 
-        $this->assertSame(['device' => '[0-9]+'], $destroy->wheres);
-        $this->assertSame(['DELETE'], $destroy->methods());
-    }
+test('page components are named after the prefix and the page', function () {
+    $default = Fortress::make()->inertia();
+    $adapter = app(FrameworkResolver::class)->adapter(Framework::Inertia);
 
-    public function test_endpoints_keep_the_page_middleware(): void
-    {
-        $page = Route::getRoutes()->getByName('auth.two-factor.setup');
-        $prepare = Route::getRoutes()->getByName('auth.two-factor.setup.prepare');
-
-        $this->assertSame($page->middleware(), $prepare->middleware());
-    }
-
-    public function test_page_components_are_named_after_the_prefix_and_the_page(): void
-    {
-        $default = Fortress::make()->inertia();
-
-        $this->assertSame('Guardian/TwoFactorSetup', InertiaAdapter::component('two-factor-setup', $default));
-        $this->assertSame('Guardian/TwoFactorChallenge', InertiaAdapter::component('two-factor-challenge', $default));
-    }
-}
+    expect($adapter->componentFor('two-factor-setup', $default))->toBe('Guardian/TwoFactorSetup');
+    expect($adapter->componentFor('two-factor-challenge', $default))->toBe('Guardian/TwoFactorChallenge');
+});

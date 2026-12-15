@@ -3,7 +3,7 @@
 namespace Datalogix\GuardianTwoFactor\Tests\Fixtures;
 
 use Datalogix\Guardian\Fortress;
-use Datalogix\GuardianPluginKit\Testing\Fixtures\User;
+use Datalogix\Guardian\Testing\Fixtures\User;
 use Datalogix\GuardianTwoFactor\Contracts\CanManageTwoFactorAuthentication;
 use Datalogix\GuardianTwoFactor\Contracts\TwoFactorAuthenticatable;
 
@@ -12,7 +12,7 @@ use Datalogix\GuardianTwoFactor\Contracts\TwoFactorAuthenticatable;
  */
 class SecretOnlyTwoFactorUser extends User implements CanManageTwoFactorAuthentication, TwoFactorAuthenticatable
 {
-    protected $table = 'two_factor_trusted_devices';
+    protected $table = 'guardian_two_factor_trusted_devices';
 
     protected ?string $contractSecret = 'a-secret-value';
 

@@ -5,16 +5,15 @@ namespace Datalogix\GuardianTwoFactor;
 use BackedEnum;
 use Carbon\CarbonInterface;
 use Closure;
+use Datalogix\Guardian\AbstractPlugin;
 use Datalogix\Guardian\Actions\Concerns\HasRateLimiter;
 use Datalogix\Guardian\Enums\Framework;
-use Datalogix\Guardian\Exceptions\UnsupportedAuthGuardException;
+use Datalogix\Guardian\Exceptions\AuthenticationStepNotPendingException;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
-use Datalogix\Guardian\Support\PostAuthenticationFlow;
-use Datalogix\Guardian\Support\UserAttributes;
-use Datalogix\GuardianPluginKit\AbstractPlugin;
-use Datalogix\GuardianPluginKit\Exceptions\PasswordConfirmationConfigurationException;
+use Datalogix\Guardian\Support\Database\UserAttributes;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlow;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlowResult;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorAccountEvent;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorChallengeException;
@@ -28,11 +27,11 @@ use Datalogix\GuardianTwoFactor\Framework\Livewire\Pages\TwoFactorSetup;
 use Datalogix\GuardianTwoFactor\Http\Middleware\RedirectIfTwoFactorSetupRequired;
 use Datalogix\GuardianTwoFactor\Support\Prunables\TrustedDevicesPrunable;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\DeliveredCodes;
-use Datalogix\GuardianTwoFactor\Support\TwoFactor\PendingTwoFactorChallengeStep;
-use Datalogix\GuardianTwoFactor\Support\TwoFactor\PendingTwoFactorSetupStep;
+use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorChallengeStep;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorDeliveryManager;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSessionFingerprint;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSessionManager;
+use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSetupStep;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorTrustedDeviceManager;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -46,18 +45,12 @@ class TwoFactorPlugin extends AbstractPlugin
     use HasRateLimiter;
 
     /**
-     * Codes sent by e-mail or SMS on signing in, per account and day: off with `challengeResendMaxAttempts: false`.
+     * Codes sent by e-mail or SMS per account and day, on logging in and on setting it up apart: off with
+     * `twoFactorChallengeResendMaxAttempts: false` or `twoFactorSetupResendMaxAttempts: false`.
      */
     public const DAILY_DELIVERIES = 10;
 
     public const FAILURES_DECAY_SECONDS = 3600;
-
-    protected Fortress $fortress;
-
-    /**
-     * @var array<string, mixed>
-     */
-    protected array $options;
 
     protected int|false $twoFactorChallengeExpireSeconds = 600;
 
@@ -65,11 +58,11 @@ class TwoFactorPlugin extends AbstractPlugin
 
     protected int|false $twoFactorChallengeResendMaxAttempts = 3;
 
-    protected int|false $twoFactorChallengeResendDecaySeconds = 300;
+    protected int $twoFactorChallengeResendDecaySeconds = 300;
 
     protected int|false $twoFactorSetupResendMaxAttempts = 3;
 
-    protected int|false $twoFactorSetupResendDecaySeconds = 300;
+    protected int $twoFactorSetupResendDecaySeconds = 300;
 
     protected bool $twoFactorRememberOnDevice = false;
 
@@ -89,66 +82,17 @@ class TwoFactorPlugin extends AbstractPlugin
 
     protected ?Closure $twoFactorResolveSmsRecipientUsing = null;
 
-    protected int|false $failuresAlertThreshold = 5;
+    protected ?string $twoFactorPhoneCountryCode = null;
 
-    /**
-     * Takes what `configure()` takes.
-     */
-    public function __construct(
-        string|Closure|array|false|null $challengeRouteAction = null,
-        ?string $challengeRouteSlug = null,
-        ?string $challengeRouteName = null,
-        string|Closure|null $challengeResponse = null,
-        int|false|null $challengeMaxAttempts = null,
-        BackedEnum|string|null $challengeLayout = null,
-        string|Closure|array|false|null $setupRouteAction = null,
-        ?string $setupRouteSlug = null,
-        ?string $setupRouteName = null,
-        string|Closure|null $setupResponse = null,
-        int|false|null $setupMaxAttempts = null,
-        BackedEnum|string|null $setupLayout = null,
-        TwoFactorMethod|string|null $method = null,
-        int|false|null $challengeExpireSeconds = null,
-        int|false|null $challengeResendMaxAttempts = null,
-        int|false|null $challengeResendDecaySeconds = null,
-        int|false|null $setupExpireSeconds = null,
-        int|false|null $setupResendMaxAttempts = null,
-        int|false|null $setupResendDecaySeconds = null,
-        ?bool $rememberOnDevice = null,
-        ?int $rememberForDays = null,
-        ?bool $requireSetupOnLogin = null,
-        ?Closure $requireWhen = null,
-        ?int $gracePeriodDays = null,
-        ?Closure $sendEmailCodeUsing = null,
-        ?Closure $sendSmsCodeUsing = null,
-        ?Closure $resolveSmsRecipientUsing = null,
-        int|false|null $failuresAlert = null,
-    ) {
-        $this->options = array_filter(get_defined_vars(), fn ($value) => $value !== null);
-    }
+    protected int|false $failuresAlertThreshold = 5;
 
     public function getId(): string
     {
         return 'two-factor';
     }
 
-    public static function for(Fortress $fortress): static
+    protected function setUp(Fortress $fortress): void
     {
-        return $fortress->getPlugin(static::class);
-    }
-
-    /**
-     * Whether the fortress has the plugin, with its setup or its challenge on.
-     */
-    public static function enabledFor(Fortress $fortress): bool
-    {
-        return $fortress->hasPlugin(static::class) && static::for($fortress)->hasAnyTwoFactorFeature();
-    }
-
-    public function register(Fortress $fortress): void
-    {
-        $this->fortress = $fortress;
-
         // Before the fortress is registered with its front-end, which looks its pages up.
         Guardian::registerPages(Framework::Livewire, [
             'two-factor-setup' => TwoFactorSetup::class,
@@ -161,48 +105,50 @@ class TwoFactorPlugin extends AbstractPlugin
 
         $fortress->features([TwoFactorSetupFeature::class, TwoFactorChallengeFeature::class]);
 
-        $this->configure(...$this->options);
+        $this->getTwoFactorChallengeFeature()->configure();
+        $this->getTwoFactorSetupFeature()->configure();
 
         $migrations = dirname(__DIR__).'/database/migrations/';
 
         $fortress
-            ->authenticationStep('two-factor-challenge', PendingTwoFactorChallengeStep::class)
-            ->authenticationStep('two-factor-setup', PendingTwoFactorSetupStep::class)
-            ->sessionFingerprint('two-factor', TwoFactorSessionFingerprint::class, fn () => $this->hasAnyTwoFactorFeature())
-            ->signedInRequirement(
+            ->authenticationStep('two-factor-challenge', TwoFactorChallengeStep::class)
+            ->authenticationStep('two-factor-setup', TwoFactorSetupStep::class)
+            ->sessionCheck('two-factor', TwoFactorSessionFingerprint::class, fn (): bool => $this->isEnabled())
+            // Its check logs out only the sessions from before a change of the secret, not those of a user logged out
+            // everywhere: alone, it must not hide the warning of the core that nothing does.
+            ->logoutWarning('two-factor', fn (Fortress $fortress): ?string => array_keys($fortress->getSessionChecks()) === ['two-factor']
+                ? 'Nothing logs the open sessions out on their next request: they last until they expire.'
+                : null)
+            ->authenticatedRequirement(
                 'two-factor-setup',
-                fn (?Authenticatable $user) => $this->hasPendingTwoFactorSetup()
+                fn (?Authenticatable $user): bool => $this->hasPendingTwoFactorSetup()
                     || ($user instanceof Model && $this->requiresTwoFactorSetup($user)),
-                fn () => Redirector::redirect($this->twoFactorSetupUrl()),
+                fn (): ?string => $this->getTwoFactorSetupUrl(),
                 before: 'email-verification',
             )
-            ->authenticatedRouteMiddleware([fn () => $this->getTwoFactorSetupMiddleware()])
-            ->signedInPage('two-factor-setup', 'Two-factor authentication', order: 30)
-            ->migration($migrations.'2026_01_01_000000_add_two_factor_columns_to_users_table.php', fn () => $this->hasAnyTwoFactorFeature())
+            ->authenticatedMiddleware('two-factor-setup', fn (): ?string => $this->getTwoFactorSetupMiddleware())
+            ->authenticatedPage('two-factor-setup', 'Two-factor authentication', order: 30)
+            ->sendsEmailsWhen('two-factor', fn (): bool => $this->isEnabled() && $this->getTwoFactorMethod() === TwoFactorMethod::Email)
+            ->migration($migrations.'2026_01_01_001200_add_two_factor_columns_to_users_table.php', fn (): bool => $this->isEnabled())
             ->migration(
-                $migrations.'2026_01_01_000001_create_two_factor_trusted_devices_table.php',
-                fn () => $this->hasAnyTwoFactorFeature() && $this->shouldRememberTwoFactorDevice(),
+                $migrations.'2026_01_01_001201_create_two_factor_trusted_devices_table.php',
+                fn (): bool => $this->isEnabled() && $this->shouldRememberTwoFactorOnDevice(),
             )
-            ->prunable('trusted-devices', TrustedDevicesPrunable::class, fn () => $this->hasAnyTwoFactorFeature() && $this->shouldRememberTwoFactorDevice());
+            ->prunable('trusted-devices', TrustedDevicesPrunable::class, fn (): bool => $this->isEnabled() && $this->shouldRememberTwoFactorOnDevice());
     }
 
     public function validate(Fortress $fortress): void
     {
-        if ($this->getTwoFactorSetupFeature()->hasFeature() && ! $this->getTwoFactorChallengeFeature()->hasFeature()) {
+        if ($this->getTwoFactorSetupFeature()->isEnabled() && ! $this->getTwoFactorChallengeFeature()->isEnabled()) {
             throw TwoFactorConfigurationException::setupWithoutChallenge($fortress->getId());
         }
 
-        if ($this->getTwoFactorSetupFeature()->hasFeature() && ! $fortress->getPasswordConfirmationFeature()->hasFeature()) {
-            throw PasswordConfirmationConfigurationException::missing($fortress->getId(), 'twoFactor');
+        if ($this->getTwoFactorSetupFeature()->isEnabled()) {
+            $fortress->ensurePasswordConfirmation('twoFactor');
         }
     }
 
-    public function getFortress(): Fortress
-    {
-        return $this->fortress;
-    }
-
-    public function getFailuresAlertThreshold(): int|false
+    public function getTwoFactorFailuresAlert(): int|false
     {
         return $this->failuresAlertThreshold;
     }
@@ -212,12 +158,13 @@ class TwoFactorPlugin extends AbstractPlugin
      */
     public function recordFailure(Model $user): void
     {
-        $threshold = $this->getFailuresAlertThreshold();
+        $threshold = $this->getTwoFactorFailuresAlert();
 
         if ($threshold === false) {
             return;
         }
 
+        /** @var Model&Authenticatable $user */
         $key = $this->throttleKey('two-factor-failures|'.$user->getAuthIdentifier(), includeIp: false);
 
         if ($this->rateLimiter()->hit($key, static::FAILURES_DECAY_SECONDS) === $threshold) {
@@ -240,46 +187,59 @@ class TwoFactorPlugin extends AbstractPlugin
         return $this->fortress->getFeature(TwoFactorSetupFeature::class);
     }
 
-    public function twoFactorSetupUrl(): ?string
+    public function getTwoFactorSetupUrl(): ?string
     {
         return $this->getTwoFactorSetupFeature()->getUrl();
     }
 
-    public function twoFactorChallengeUrl(): ?string
+    public function getTwoFactorChallengeUrl(): ?string
     {
         return $this->getTwoFactorChallengeFeature()->getUrl();
     }
 
-    public function hasAnyTwoFactorFeature(): bool
+    /**
+     * While its setup or its challenge is on.
+     */
+    public function isEnabled(): bool
     {
-        return $this->getTwoFactorChallengeFeature()->hasFeature()
-            || $this->getTwoFactorSetupFeature()->hasFeature();
+        return $this->getTwoFactorChallengeFeature()->isEnabled()
+            || $this->getTwoFactorSetupFeature()->isEnabled();
     }
 
     /**
      * Only what is passed changes: calling it again keeps the rest.
      * `failuresAlert` is how many failed verifications within an hour record a security event, or false for none.
+     * `phoneCountryCode` is the country calling code, like `55`, of the numbers typed without `+`.
+     *
+     * @param  string|Closure|array<int, string>|false|null  $twoFactorChallengeRouteAction
+     * @param  list<string>|null  $twoFactorChallengeAliases
+     * @param  string|Closure|array<int, string>|false|null  $twoFactorSetupRouteAction
+     * @param  list<string>|null  $twoFactorSetupAliases
      */
     public function configure(
-        string|Closure|array|false|null $challengeRouteAction = null,
-        ?string $challengeRouteSlug = null,
-        ?string $challengeRouteName = null,
-        string|Closure|null $challengeResponse = null,
-        int|false|null $challengeMaxAttempts = null,
-        BackedEnum|string|null $challengeLayout = null,
-        string|Closure|array|false|null $setupRouteAction = null,
-        ?string $setupRouteSlug = null,
-        ?string $setupRouteName = null,
-        string|Closure|null $setupResponse = null,
-        int|false|null $setupMaxAttempts = null,
-        BackedEnum|string|null $setupLayout = null,
+        ?bool $twoFactorChallenge = null,
+        string|Closure|array|false|null $twoFactorChallengeRouteAction = null,
+        ?string $twoFactorChallengeRouteSlug = null,
+        ?string $twoFactorChallengeRouteName = null,
+        string|Closure|null $twoFactorChallengeResponse = null,
+        int|false|null $twoFactorChallengeMaxAttempts = null,
+        BackedEnum|string|null $twoFactorChallengeLayout = null,
+        ?array $twoFactorChallengeAliases = null,
+        ?bool $twoFactorSetup = null,
+        string|Closure|array|false|null $twoFactorSetupRouteAction = null,
+        ?string $twoFactorSetupRouteSlug = null,
+        ?string $twoFactorSetupRouteName = null,
+        string|Closure|null $twoFactorSetupResponse = null,
+        int|false|null $twoFactorSetupMaxAttempts = null,
+        BackedEnum|string|null $twoFactorSetupLayout = null,
+        ?array $twoFactorSetupAliases = null,
         TwoFactorMethod|string|null $method = null,
-        int|false|null $challengeExpireSeconds = null,
-        int|false|null $challengeResendMaxAttempts = null,
-        int|false|null $challengeResendDecaySeconds = null,
-        int|false|null $setupExpireSeconds = null,
-        int|false|null $setupResendMaxAttempts = null,
-        int|false|null $setupResendDecaySeconds = null,
+        int|false|null $twoFactorChallengeExpireSeconds = null,
+        int|false|null $twoFactorChallengeResendMaxAttempts = null,
+        ?int $twoFactorChallengeResendDecaySeconds = null,
+        int|false|null $twoFactorSetupExpireSeconds = null,
+        int|false|null $twoFactorSetupResendMaxAttempts = null,
+        ?int $twoFactorSetupResendDecaySeconds = null,
         ?bool $rememberOnDevice = null,
         ?int $rememberForDays = null,
         ?bool $requireSetupOnLogin = null,
@@ -288,36 +248,22 @@ class TwoFactorPlugin extends AbstractPlugin
         ?Closure $sendEmailCodeUsing = null,
         ?Closure $sendSmsCodeUsing = null,
         ?Closure $resolveSmsRecipientUsing = null,
+        ?string $phoneCountryCode = null,
         int|false|null $failuresAlert = null,
     ): static {
-        $this->getTwoFactorChallengeFeature()->configure(
-            $challengeRouteAction,
-            $challengeRouteSlug,
-            $challengeRouteName,
-            $challengeResponse,
-            $challengeMaxAttempts,
-            $challengeLayout,
-        );
-
-        $this->getTwoFactorSetupFeature()->configure(
-            $setupRouteAction,
-            $setupRouteSlug,
-            $setupRouteName,
-            $setupResponse,
-            $setupMaxAttempts,
-            $setupLayout,
-        );
+        $this->configureFeature($this->getTwoFactorChallengeFeature(), $twoFactorChallenge, $twoFactorChallengeRouteAction, $twoFactorChallengeRouteSlug, $twoFactorChallengeRouteName, $twoFactorChallengeResponse, $twoFactorChallengeMaxAttempts, $twoFactorChallengeLayout, $twoFactorChallengeAliases);
+        $this->configureFeature($this->getTwoFactorSetupFeature(), $twoFactorSetup, $twoFactorSetupRouteAction, $twoFactorSetupRouteSlug, $twoFactorSetupRouteName, $twoFactorSetupResponse, $twoFactorSetupMaxAttempts, $twoFactorSetupLayout, $twoFactorSetupAliases);
 
         $this->twoFactorMethod = match (true) {
             is_string($method) => TwoFactorMethod::tryFrom($method) ?? throw TwoFactorConfigurationException::unknownMethod($this->fortress->getId(), $method),
             default => $method ?? $this->twoFactorMethod,
         };
-        $this->twoFactorChallengeExpireSeconds = $challengeExpireSeconds ?? $this->twoFactorChallengeExpireSeconds;
-        $this->twoFactorChallengeResendMaxAttempts = $challengeResendMaxAttempts ?? $this->twoFactorChallengeResendMaxAttempts;
-        $this->twoFactorChallengeResendDecaySeconds = $challengeResendDecaySeconds ?? $this->twoFactorChallengeResendDecaySeconds;
-        $this->twoFactorSetupExpireSeconds = $setupExpireSeconds ?? $this->twoFactorSetupExpireSeconds;
-        $this->twoFactorSetupResendMaxAttempts = $setupResendMaxAttempts ?? $this->twoFactorSetupResendMaxAttempts;
-        $this->twoFactorSetupResendDecaySeconds = $setupResendDecaySeconds ?? $this->twoFactorSetupResendDecaySeconds;
+        $this->twoFactorChallengeExpireSeconds = $twoFactorChallengeExpireSeconds ?? $this->twoFactorChallengeExpireSeconds;
+        $this->twoFactorChallengeResendMaxAttempts = $twoFactorChallengeResendMaxAttempts ?? $this->twoFactorChallengeResendMaxAttempts;
+        $this->twoFactorChallengeResendDecaySeconds = $this->resendDecaySeconds($twoFactorChallengeResendDecaySeconds) ?? $this->twoFactorChallengeResendDecaySeconds;
+        $this->twoFactorSetupExpireSeconds = $twoFactorSetupExpireSeconds ?? $this->twoFactorSetupExpireSeconds;
+        $this->twoFactorSetupResendMaxAttempts = $twoFactorSetupResendMaxAttempts ?? $this->twoFactorSetupResendMaxAttempts;
+        $this->twoFactorSetupResendDecaySeconds = $this->resendDecaySeconds($twoFactorSetupResendDecaySeconds) ?? $this->twoFactorSetupResendDecaySeconds;
         $this->twoFactorRememberOnDevice = $rememberOnDevice ?? $this->twoFactorRememberOnDevice;
         $this->twoFactorRememberForDays = $rememberForDays ?? $this->twoFactorRememberForDays;
         $this->twoFactorRequireSetupOnLogin = $requireSetupOnLogin ?? $this->twoFactorRequireSetupOnLogin;
@@ -326,6 +272,10 @@ class TwoFactorPlugin extends AbstractPlugin
         $this->twoFactorSendEmailCodeUsing = $sendEmailCodeUsing ?? $this->twoFactorSendEmailCodeUsing;
         $this->twoFactorSendSmsCodeUsing = $sendSmsCodeUsing ?? $this->twoFactorSendSmsCodeUsing;
         $this->twoFactorResolveSmsRecipientUsing = $resolveSmsRecipientUsing ?? $this->twoFactorResolveSmsRecipientUsing;
+
+        if ($phoneCountryCode !== null) {
+            $this->twoFactorPhoneCountryCode = $this->normalizePhoneCountryCode($phoneCountryCode);
+        }
 
         if ($failuresAlert !== null) {
             $this->failuresAlertThreshold = $failuresAlert !== false && $failuresAlert > 0 ? $failuresAlert : false;
@@ -336,11 +286,11 @@ class TwoFactorPlugin extends AbstractPlugin
 
     public function requiresTwoFactorChallenge(?Authenticatable $user): bool
     {
-        if (! $this->getTwoFactorChallengeFeature()->hasFeature()) {
+        if (! $this->getTwoFactorChallengeFeature()->isEnabled()) {
             return false;
         }
 
-        if (! $user) {
+        if (! $user instanceof Authenticatable) {
             return false;
         }
 
@@ -350,27 +300,23 @@ class TwoFactorPlugin extends AbstractPlugin
             return false;
         }
 
-        if ($this->shouldSkipTwoFactorForRememberedDevice($user)) {
-            return false;
-        }
-
-        return true;
+        return ! $this->shouldSkipTwoFactorForRememberedDevice($user);
     }
 
     public function getTwoFactorSetupMiddleware(): ?string
     {
-        return $this->getTwoFactorSetupFeature()->hasFeature()
+        return $this->getTwoFactorSetupFeature()->isEnabled()
             ? RedirectIfTwoFactorSetupRequired::class
             : null;
     }
 
     public function requiresTwoFactorSetup(?Authenticatable $user): bool
     {
-        if (! $this->getTwoFactorSetupFeature()->hasFeature()) {
+        if (! $this->getTwoFactorSetupFeature()->isEnabled()) {
             return false;
         }
 
-        if (! $user) {
+        if (! $user instanceof Authenticatable) {
             return false;
         }
 
@@ -394,7 +340,7 @@ class TwoFactorPlugin extends AbstractPlugin
 
     protected function twoFactorRequiredByPolicy(Authenticatable $user, bool $isEnabled): ?bool
     {
-        if (! $this->twoFactorRequirementPolicy) {
+        if (! $this->twoFactorRequirementPolicy instanceof Closure) {
             return null;
         }
 
@@ -405,7 +351,7 @@ class TwoFactorPlugin extends AbstractPlugin
 
     public function shouldRequireTwoFactorSetupOnLogin(): bool
     {
-        return (bool) $this->twoFactorRequireSetupOnLogin;
+        return $this->twoFactorRequireSetupOnLogin;
     }
 
     public function startTwoFactorChallenge(Authenticatable $user, bool $remember = true): void
@@ -426,20 +372,20 @@ class TwoFactorPlugin extends AbstractPlugin
     }
 
     /**
-     * One limit for every code sent, on signing in or asking again, and a cap for the day: each SMS
+     * One limit for every code sent, on logging in or asking again, and a cap for the day: each SMS
      * costs, and whoever knows the password could otherwise keep sending them.
      */
     protected function reserveTwoFactorChallengeDelivery(Authenticatable $user): void
     {
         $maxAttempts = $this->getTwoFactorChallengeResendMaxAttempts();
-        $onLockout = fn (int $seconds) => throw TwoFactorChallengeException::rateLimited($seconds);
+        $onLockout = fn (int $seconds): never => throw TwoFactorChallengeException::rateLimited($seconds);
         $key = $this->twoFactorChallengeDeliveryThrottleKeyPart($user);
 
         $this->reserveAttempt(
             $this->throttleKey($key, includeIp: false),
             $maxAttempts,
             $onLockout,
-            $this->getTwoFactorChallengeResendDecaySeconds() ?: null,
+            $this->getTwoFactorChallengeResendDecaySeconds(),
         );
 
         $this->reserveAttempt(
@@ -450,6 +396,9 @@ class TwoFactorPlugin extends AbstractPlugin
         );
     }
 
+    /**
+     * @return array<string, mixed>|null
+     */
     public function getTwoFactorChallengeSession(): ?array
     {
         return $this->twoFactorSessionManager()->getChallenge($this->fortress);
@@ -518,31 +467,39 @@ class TwoFactorPlugin extends AbstractPlugin
         return true;
     }
 
+    /**
+     * @param  array<string, mixed>|null  $session
+     */
     protected function hasPendingTwoFactorSession(?array $session): bool
     {
         return filled($session['user_id'] ?? null);
     }
 
+    /**
+     * @param  array<string, mixed>|null  $session
+     */
     protected function resolveUserFromTwoFactorSession(?array $session): ?Authenticatable
     {
         if (! $session) {
             return null;
         }
 
-        try {
-            $user = $this->fortress->authProvider()->retrieveById($session['user_id'] ?? null);
-        } catch (UnsupportedAuthGuardException) {
-            return null;
-        }
+        $user = $this->fortress->findUserProvider()?->retrieveById($session['user_id'] ?? null);
 
         return $user instanceof Authenticatable && $this->twoFactorSessionManager()->hasSamePassword($session, $user) ? $user : null;
     }
 
+    /**
+     * @param  array<string, mixed>|null  $session
+     */
     protected function rememberFromTwoFactorSession(?array $session): bool
     {
         return (bool) ($session['remember'] ?? false);
     }
 
+    /**
+     * @param  array<string, mixed>|null  $session
+     */
     protected function resolveTwoFactorMethodFromSession(?array $session, TwoFactorMethod $fallback): TwoFactorMethod
     {
         $method = TwoFactorMethod::tryFrom((string) ($session['method'] ?? ''));
@@ -554,11 +511,14 @@ class TwoFactorPlugin extends AbstractPlugin
     {
         $method ??= $this->getTwoFactorMethod();
 
-        // A setup left by another sign-in in this browser must not be offered to this user.
+        // A setup left by another login in this browser must not be offered to this user.
         $this->clearTwoFactorSetup();
         $this->twoFactorSessionManager()->startPendingSetup($this->fortress, $user, $remember, $method);
     }
 
+    /**
+     * @return array<string, mixed>|null
+     */
     public function getPendingTwoFactorSetupSession(): ?array
     {
         return $this->twoFactorSessionManager()->getPendingSetup($this->fortress);
@@ -584,19 +544,44 @@ class TwoFactorPlugin extends AbstractPlugin
         return $this->resolveTwoFactorMethodFromSession($this->getPendingTwoFactorSetupSession(), $this->getTwoFactorMethod());
     }
 
-    public function completePendingTwoFactorSetupLogin(): bool
+    public function finishPendingTwoFactorSetup(): void
+    {
+        $this->twoFactorSessionManager()->finishPendingSetup($this->fortress);
+    }
+
+    /**
+     * Set up by this login, which waits for the user to continue once they have kept the recovery codes.
+     */
+    public function hasFinishedPendingTwoFactorSetup(): bool
+    {
+        return ($this->getPendingTwoFactorSetupSession()['finished'] ?? false) === true;
+    }
+
+    /**
+     * Logging in goes on with the next step, or ends: null when the setup isn't finished, or the login is gone.
+     */
+    public function completePendingTwoFactorSetupLogin(): ?PostAuthenticationFlowResult
     {
         $user = $this->getPendingTwoFactorSetupUser();
 
-        if (! $user) {
+        if (! $user instanceof Authenticatable) {
             $this->clearPendingTwoFactorSetup();
 
-            return false;
+            return null;
         }
 
-        app(PostAuthenticationFlow::class)->finalize($user, $this->getPendingTwoFactorSetupRemember(), ['two_factor' => 'setup']);
+        if (! $this->hasFinishedPendingTwoFactorSetup()) {
+            return null;
+        }
 
-        return true;
+        try {
+            return app(PostAuthenticationFlow::class)->complete('two-factor-setup', $user, ['two_factor' => 'setup'], $this->fortress);
+        } catch (AuthenticationStepNotPendingException) {
+            // The login expired or was replaced meanwhile: the user logs in again, with the two-factor set up.
+            $this->clearPendingTwoFactorSetup();
+
+            return null;
+        }
     }
 
     public function clearPendingTwoFactorSetup(): void
@@ -609,9 +594,9 @@ class TwoFactorPlugin extends AbstractPlugin
         return $this->twoFactorSessionKey('pending-setup');
     }
 
-    public function shouldRememberTwoFactorDevice(): bool
+    public function shouldRememberTwoFactorOnDevice(): bool
     {
-        return (bool) $this->twoFactorRememberOnDevice;
+        return $this->twoFactorRememberOnDevice;
     }
 
     public function getTwoFactorRememberForDays(): int
@@ -621,10 +606,11 @@ class TwoFactorPlugin extends AbstractPlugin
 
     public function rememberTwoFactorOnCurrentDevice(Model $user): void
     {
+        /** @var Model&Authenticatable $user */
         $this->twoFactorTrustedDeviceManager()->remember(
             fortress: $this->fortress,
             user: $user,
-            enabled: $this->shouldRememberTwoFactorDevice(),
+            enabled: $this->shouldRememberTwoFactorOnDevice(),
             days: $this->getTwoFactorRememberForDays(),
             cookieName: $this->getTwoFactorRememberDeviceCookieName(),
         );
@@ -635,23 +621,30 @@ class TwoFactorPlugin extends AbstractPlugin
         $this->twoFactorTrustedDeviceManager()->forget($this->getTwoFactorRememberDeviceCookieName());
     }
 
+    /**
+     * @return array<int, array<string, mixed>>
+     */
     public function listTrustedTwoFactorDevices(Model $user): array
     {
+        /** @var Model&Authenticatable $user */
         return $this->twoFactorTrustedDeviceManager()->list($this->fortress, $user);
     }
 
     public function revokeTrustedTwoFactorDevice(Model $user, int $deviceId): bool
     {
+        /** @var Model&Authenticatable $user */
         return $this->twoFactorTrustedDeviceManager()->revoke($this->fortress, $user, $deviceId);
     }
 
     public function revokeAllTrustedTwoFactorDevices(Model $user): int
     {
+        /** @var Model&Authenticatable $user */
         return $this->twoFactorTrustedDeviceManager()->revokeAll($this->fortress, $user);
     }
 
     public function revokeTrustedTwoFactorDevicesEverywhere(Model $user): int
     {
+        /** @var Model&Authenticatable $user */
         return $this->twoFactorTrustedDeviceManager()->revokeEverywhere($this->fortress, $user);
     }
 
@@ -660,22 +653,64 @@ class TwoFactorPlugin extends AbstractPlugin
         return $this->twoFactorSessionKey('challenge');
     }
 
-    public function startTwoFactorSetup(string $secret, ?TwoFactorMethod $method = null, ?Authenticatable $user = null): void
+    /**
+     * `$phone` is the number an SMS setup sends its code to, saved once it is confirmed.
+     */
+    public function startTwoFactorSetup(string $secret, ?TwoFactorMethod $method = null, ?Authenticatable $user = null, ?string $phone = null): void
     {
         $method ??= $this->getTwoFactorMethod();
 
-        $this->twoFactorSessionManager()->startSetup($this->fortress, $secret, $method, $user?->getAuthIdentifier());
+        $this->twoFactorSessionManager()->startSetup($this->fortress, $secret, $method, $user?->getAuthIdentifier(), $phone);
+    }
+
+    /**
+     * Whether setting up SMS asks for the number: not when the application tells it with `resolveSmsRecipientUsing`.
+     */
+    public function asksForTwoFactorPhone(): bool
+    {
+        return ! $this->twoFactorResolveSmsRecipientUsing instanceof Closure;
+    }
+
+    /**
+     * The country calling code (`55`) a number typed without `+` is taken as from, or null to refuse it. Without
+     * `phoneCountryCode`, the one of `guardian-two-factor.phone_country_code`, which a package can set for every fortress.
+     */
+    public function getTwoFactorPhoneCountryCode(): ?string
+    {
+        if ($this->twoFactorPhoneCountryCode !== null) {
+            return $this->twoFactorPhoneCountryCode;
+        }
+
+        $configured = config('guardian-two-factor.phone_country_code');
+
+        return filled($configured) ? $this->normalizePhoneCountryCode((string) $configured) : null;
+    }
+
+    protected function resendDecaySeconds(?int $seconds): ?int
+    {
+        return $seconds === null || $seconds > 0
+            ? $seconds
+            : throw TwoFactorConfigurationException::invalidResendDecaySeconds($this->fortress->getId(), $seconds);
+    }
+
+    protected function normalizePhoneCountryCode(string $code): string
+    {
+        return preg_match('/^\+?([1-9]\d{0,2})$/', $code, $matches) === 1
+            ? $matches[1]
+            : throw TwoFactorConfigurationException::invalidPhoneCountryCode($this->fortress->getId(), $code);
     }
 
     /**
      * With `$user`, only the setup started for that user: another one may have left its own in this browser.
+     *
+     * @return array<string, mixed>|null
      */
     public function getTwoFactorSetupSession(?Authenticatable $user = null): ?array
     {
         $session = $this->twoFactorSessionManager()->getSetup($this->fortress);
         $owner = $session['user_id'] ?? null;
 
-        if ($user !== null && $owner !== null && (string) $owner !== (string) $user->getAuthIdentifier()) {
+        if ($user instanceof Authenticatable && $owner !== null && (string) $owner !== (string) $user->getAuthIdentifier()) {
             return null;
         }
 
@@ -697,6 +732,14 @@ class TwoFactorPlugin extends AbstractPlugin
         return $this->twoFactorSessionKey('setup');
     }
 
+    /**
+     * Where the session keeps the keyed hash of the secret it was logged in with.
+     */
+    public function getTwoFactorFingerprintSessionKey(): string
+    {
+        return $this->twoFactorSessionKey('fingerprint');
+    }
+
     public function getTwoFactorChallengeExpireSeconds(): int|false
     {
         return $this->twoFactorChallengeExpireSeconds;
@@ -712,7 +755,10 @@ class TwoFactorPlugin extends AbstractPlugin
         return $this->twoFactorMethod;
     }
 
-    public function dispatchTwoFactorCode(Authenticatable $user, TwoFactorMethod $method, string $code, string $context): void
+    /**
+     * `$phone` sends an SMS to that number, like the one a setup is confirming, instead of the user's.
+     */
+    public function dispatchTwoFactorCode(Authenticatable $user, TwoFactorMethod $method, string $code, string $context, ?string $phone = null): void
     {
         $this->twoFactorDeliveryManager()->dispatch(
             fortress: $this->fortress,
@@ -722,7 +768,7 @@ class TwoFactorPlugin extends AbstractPlugin
             context: $context,
             sendEmailCodeUsing: $this->twoFactorSendEmailCodeUsing,
             sendSmsCodeUsing: $this->twoFactorSendSmsCodeUsing,
-            resolveSmsRecipientUsing: $this->twoFactorResolveSmsRecipientUsing,
+            resolveSmsRecipientUsing: $phone !== null ? fn (): string => $phone : $this->twoFactorResolveSmsRecipientUsing,
         );
     }
 
@@ -731,13 +777,13 @@ class TwoFactorPlugin extends AbstractPlugin
         return $this->twoFactorTrustedDeviceManager()->shouldSkipChallenge(
             fortress: $this->fortress,
             user: $user,
-            enabled: $this->shouldRememberTwoFactorDevice(),
+            enabled: $this->shouldRememberTwoFactorOnDevice(),
             cookieName: $this->getTwoFactorRememberDeviceCookieName(),
         );
     }
 
     /**
-     * The days a new account may still sign in without setting up the two-factor it is required to have.
+     * The days a new account may still log in without setting up the two-factor it is required to have.
      * Counted from its creation: without a creation date, there is no grace period.
      */
     protected function isWithinTwoFactorGracePeriod(Authenticatable $user): bool
@@ -773,7 +819,7 @@ class TwoFactorPlugin extends AbstractPlugin
         return $this->twoFactorChallengeResendMaxAttempts;
     }
 
-    public function getTwoFactorChallengeResendDecaySeconds(): int|false
+    public function getTwoFactorChallengeResendDecaySeconds(): int
     {
         return $this->twoFactorChallengeResendDecaySeconds;
     }
@@ -783,7 +829,7 @@ class TwoFactorPlugin extends AbstractPlugin
         return $this->twoFactorSetupResendMaxAttempts;
     }
 
-    public function getTwoFactorSetupResendDecaySeconds(): int|false
+    public function getTwoFactorSetupResendDecaySeconds(): int
     {
         return $this->twoFactorSetupResendDecaySeconds;
     }

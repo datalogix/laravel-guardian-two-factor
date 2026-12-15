@@ -2,210 +2,177 @@
 
 namespace Datalogix\GuardianTwoFactor\Tests\Feature\TwoFactor;
 
-use Datalogix\Guardian\Guardian;
+use Datalogix\GuardianTwoFactor\Events\AllTwoFactorTrustedDevicesRevoked;
 use Datalogix\GuardianTwoFactor\Events\TwoFactorTrustedDeviceRemembered;
 use Datalogix\GuardianTwoFactor\Events\TwoFactorTrustedDeviceRevoked;
-use Datalogix\GuardianTwoFactor\Events\TwoFactorTrustedDevicesRevokedAll;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorTrustedDeviceManager;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
+use Datalogix\GuardianTwoFactor\Tests\Concerns\ReadsTheCurrentFortress;
 use Datalogix\GuardianTwoFactor\Tests\Fixtures\NonModelTwoFactorUser;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
-use PHPUnit\Framework\Attributes\DataProvider;
 
-class TwoFactorTrustedDeviceManagerTest extends TestCase
+uses(ReadsTheCurrentFortress::class);
+
+beforeEach(function () {
+    $this->manager = app(TwoFactorTrustedDeviceManager::class);
+});
+
+function userWithTwoFactor()
 {
-    protected TwoFactorTrustedDeviceManager $manager;
+    $user = test()->createUser();
+    app(TwoFactorUser::class)->saveTwoFactorSecret($user, test()->fortress(), 'a-secret');
 
-    protected function setUp(): void
-    {
-        parent::setUp();
-
-        $this->manager = app(TwoFactorTrustedDeviceManager::class);
-    }
-
-    protected function fortress()
-    {
-        return Guardian::getCurrentOrDefaultFortress();
-    }
-
-    public function test_remember_does_nothing_when_disabled(): void
-    {
-        $user = $this->createUser();
-
-        $this->manager->remember($this->fortress(), $user, enabled: false, days: 30, cookieName: 'remember_2fa');
-
-        $this->assertEmpty(app('cookie')->getQueuedCookies());
-    }
-
-    public static function secureCookieSettings(): array
-    {
-        return [
-            'forced on by the session config' => [true, 'http://localhost', true],
-            'forced off by the session config' => [false, 'https://localhost', false],
-            'following an https request' => [null, 'https://localhost', true],
-            'following an http request' => [null, 'http://localhost', false],
-        ];
-    }
-
-    #[DataProvider('secureCookieSettings')]
-    public function test_remember_marks_the_cookie_secure_like_the_session(?bool $sessionSecure, string $url, bool $secure): void
-    {
-        config(['session.secure' => $sessionSecure]);
-        $this->app->instance('request', Request::create($url));
-
-        $user = $this->createUser();
-        app(TwoFactorUser::class)->saveTwoFactorSecret($user, $this->fortress(), 'a-secret');
-
-        $this->manager->remember($this->fortress(), $user, enabled: true, days: 30, cookieName: 'remember_2fa');
-
-        $this->assertSame($secure, app('cookie')->queued('remember_2fa')->isSecure());
-    }
-
-    public static function sameSiteSettings(): array
-    {
-        return [
-            'lax' => ['lax'],
-            'strict' => ['strict'],
-        ];
-    }
-
-    #[DataProvider('sameSiteSettings')]
-    public function test_remember_gives_the_cookie_the_same_site_of_the_session(string $sameSite): void
-    {
-        // The cookie jar takes its defaults from the session config when it is built.
-        config(['session.same_site' => $sameSite]);
-        $this->app->forgetInstance('cookie');
-        Cookie::clearResolvedInstance('cookie');
-
-        $user = $this->createUser();
-        app(TwoFactorUser::class)->saveTwoFactorSecret($user, $this->fortress(), 'a-secret');
-
-        $this->manager->remember($this->fortress(), $user, enabled: true, days: 30, cookieName: 'remember_2fa');
-
-        $this->assertSame($sameSite, app('cookie')->queued('remember_2fa')->getSameSite());
-    }
-
-    public function test_remember_does_nothing_without_a_two_factor_secret(): void
-    {
-        $user = $this->createUser();
-
-        $this->manager->remember($this->fortress(), $user, enabled: true, days: 30, cookieName: 'remember_2fa');
-
-        $this->assertEmpty(app('cookie')->getQueuedCookies());
-    }
-
-    public function test_remember_does_nothing_when_the_trusted_devices_table_is_unavailable(): void
-    {
-        $user = $this->createUser();
-        app(TwoFactorUser::class)->saveTwoFactorSecret($user, $this->fortress(), 'a-secret');
-
-        Schema::dropIfExists('two_factor_trusted_devices');
-
-        $this->manager->remember($this->fortress(), $user->fresh(), enabled: true, days: 30, cookieName: 'remember_2fa');
-
-        $this->assertEmpty(app('cookie')->getQueuedCookies());
-    }
-
-    public function test_should_skip_challenge_forgets_a_malformed_cookie(): void
-    {
-        $user = $this->createUser();
-        $this->app['request']->cookies->set('remember_2fa', 'malformed-without-a-pipe');
-
-        $this->assertFalse($this->manager->shouldSkipChallenge($this->fortress(), $user, true, 'remember_2fa'));
-    }
-
-    public function test_should_skip_challenge_forgets_a_cookie_with_a_non_digit_device_id(): void
-    {
-        $user = $this->createUser();
-        $this->app['request']->cookies->set('remember_2fa', 'not-a-number|some-token');
-
-        $this->assertFalse($this->manager->shouldSkipChallenge($this->fortress(), $user, true, 'remember_2fa'));
-    }
-
-    public function test_should_skip_challenge_forgets_a_cookie_with_a_blank_token(): void
-    {
-        $user = $this->createUser();
-        $this->app['request']->cookies->set('remember_2fa', '123|');
-
-        $this->assertFalse($this->manager->shouldSkipChallenge($this->fortress(), $user, true, 'remember_2fa'));
-    }
-
-    public function test_should_skip_challenge_forgets_an_invalid_device(): void
-    {
-        $user = $this->createUser();
-        $this->app['request']->cookies->set('remember_2fa', '123|wrong-token');
-
-        $this->assertFalse($this->manager->shouldSkipChallenge($this->fortress(), $user, true, 'remember_2fa'));
-    }
-
-    protected function userWithTwoFactor()
-    {
-        $user = $this->createUser();
-        app(TwoFactorUser::class)->saveTwoFactorSecret($user, $this->fortress(), 'a-secret');
-
-        return $user;
-    }
-
-    protected function rememberDevice(object $user): int
-    {
-        $this->manager->remember($this->fortress(), $user, enabled: true, days: 30, cookieName: 'remember_2fa');
-
-        return (int) explode('|', app('cookie')->queued('remember_2fa')->getValue())[0];
-    }
-
-    public function test_remembering_a_device_announces_it(): void
-    {
-        Event::fake([TwoFactorTrustedDeviceRemembered::class]);
-        $user = $this->userWithTwoFactor();
-
-        $deviceId = $this->rememberDevice($user);
-
-        Event::assertDispatched(TwoFactorTrustedDeviceRemembered::class, fn ($event) => $event->user->is($user) && $event->deviceId === $deviceId);
-    }
-
-    public function test_revoking_a_device_announces_which_one(): void
-    {
-        Event::fake([TwoFactorTrustedDeviceRevoked::class]);
-        $user = $this->userWithTwoFactor();
-        $deviceId = $this->rememberDevice($user);
-
-        $this->assertFalse($this->manager->revoke($this->fortress(), $user, $deviceId + 1));
-        Event::assertNotDispatched(TwoFactorTrustedDeviceRevoked::class);
-
-        $this->assertTrue($this->manager->revoke($this->fortress(), $user, $deviceId));
-        Event::assertDispatched(TwoFactorTrustedDeviceRevoked::class, fn ($event) => $event->user->is($user) && $event->deviceId === $deviceId);
-    }
-
-    public function test_revoking_every_device_announces_how_many(): void
-    {
-        Event::fake([TwoFactorTrustedDevicesRevokedAll::class]);
-        $user = $this->userWithTwoFactor();
-        $this->rememberDevice($user);
-        $this->rememberDevice($user);
-
-        $this->assertSame(2, $this->manager->revokeAll($this->fortress(), $user));
-        Event::assertDispatchedTimes(TwoFactorTrustedDevicesRevokedAll::class, 1);
-        Event::assertDispatched(TwoFactorTrustedDevicesRevokedAll::class, fn ($event) => $event->user->is($user) && $event->count === 2);
-
-        $this->assertSame(0, $this->manager->revokeAll($this->fortress(), $user));
-        Event::assertDispatchedTimes(TwoFactorTrustedDevicesRevokedAll::class, 1);
-    }
-
-    public function test_a_user_that_is_not_an_eloquent_model_can_have_trusted_devices(): void
-    {
-        // The events carry Eloquent users, so there is none for such a user.
-        Event::fake([TwoFactorTrustedDeviceRemembered::class, TwoFactorTrustedDeviceRevoked::class, TwoFactorTrustedDevicesRevokedAll::class]);
-        $user = new NonModelTwoFactorUser;
-
-        $deviceId = $this->rememberDevice($user);
-        $this->rememberDevice($user);
-
-        $this->assertTrue($this->manager->revoke($this->fortress(), $user, $deviceId));
-        $this->assertSame(1, $this->manager->revokeAll($this->fortress(), $user));
-        Event::assertNothingDispatched();
-    }
+    return $user;
 }
+
+function rememberDevice(object $user): int
+{
+    test()->manager->remember(test()->fortress(), $user, enabled: true, days: 30, cookieName: 'remember_2fa');
+
+    return (int) explode('|', app('cookie')->queued('remember_2fa')->getValue())[0];
+}
+
+test('remember does nothing when disabled', function () {
+    $user = $this->createUser();
+
+    $this->manager->remember($this->fortress(), $user, enabled: false, days: 30, cookieName: 'remember_2fa');
+
+    expect(app('cookie')->getQueuedCookies())->toBeEmpty();
+});
+
+test('remember marks the cookie secure like the session', function (?bool $sessionSecure, string $url, bool $secure) {
+    config(['session.secure' => $sessionSecure]);
+    $this->app->instance('request', Request::create($url));
+
+    $user = $this->createUser();
+    app(TwoFactorUser::class)->saveTwoFactorSecret($user, $this->fortress(), 'a-secret');
+
+    $this->manager->remember($this->fortress(), $user, enabled: true, days: 30, cookieName: 'remember_2fa');
+
+    expect(app('cookie')->queued('remember_2fa')->isSecure())->toBe($secure);
+})->with([
+    'forced on by the session config' => [true, 'http://localhost', true],
+    'forced off by the session config' => [false, 'https://localhost', false],
+    'following an https request' => [null, 'https://localhost', true],
+    'following an http request' => [null, 'http://localhost', false],
+]);
+
+test('remember gives the cookie the same site of the session', function (string $sameSite) {
+    // The cookie jar takes its defaults from the session config when it is built.
+    config(['session.same_site' => $sameSite]);
+    $this->app->forgetInstance('cookie');
+    Cookie::clearResolvedInstance('cookie');
+
+    $user = $this->createUser();
+    app(TwoFactorUser::class)->saveTwoFactorSecret($user, $this->fortress(), 'a-secret');
+
+    $this->manager->remember($this->fortress(), $user, enabled: true, days: 30, cookieName: 'remember_2fa');
+
+    expect(app('cookie')->queued('remember_2fa')->getSameSite())->toBe($sameSite);
+})->with([
+    'lax' => ['lax'],
+    'strict' => ['strict'],
+]);
+
+test('remember does nothing without a two-factor secret', function () {
+    $user = $this->createUser();
+
+    $this->manager->remember($this->fortress(), $user, enabled: true, days: 30, cookieName: 'remember_2fa');
+
+    expect(app('cookie')->getQueuedCookies())->toBeEmpty();
+});
+
+test('remember does nothing when the trusted devices table is unavailable', function () {
+    $user = $this->createUser();
+    app(TwoFactorUser::class)->saveTwoFactorSecret($user, $this->fortress(), 'a-secret');
+
+    Schema::dropIfExists('guardian_two_factor_trusted_devices');
+
+    $this->manager->remember($this->fortress(), $user->fresh(), enabled: true, days: 30, cookieName: 'remember_2fa');
+
+    expect(app('cookie')->getQueuedCookies())->toBeEmpty();
+});
+
+test('should skip challenge forgets a malformed cookie', function () {
+    $user = $this->createUser();
+    $this->app['request']->cookies->set('remember_2fa', 'malformed-without-a-pipe');
+
+    expect($this->manager->shouldSkipChallenge($this->fortress(), $user, true, 'remember_2fa'))->toBeFalse();
+});
+
+test('should skip challenge forgets a cookie with a non digit device ID', function () {
+    $user = $this->createUser();
+    $this->app['request']->cookies->set('remember_2fa', 'not-a-number|some-token');
+
+    expect($this->manager->shouldSkipChallenge($this->fortress(), $user, true, 'remember_2fa'))->toBeFalse();
+});
+
+test('should skip challenge forgets a cookie with a blank token', function () {
+    $user = $this->createUser();
+    $this->app['request']->cookies->set('remember_2fa', '123|');
+
+    expect($this->manager->shouldSkipChallenge($this->fortress(), $user, true, 'remember_2fa'))->toBeFalse();
+});
+
+test('should skip challenge keeps the cookie of another user of the browser', function () {
+    $user = userWithTwoFactor();
+    rememberDevice($user);
+    $cookie = app('cookie')->queued('remember_2fa')->getValue();
+    app('cookie')->flushQueuedCookies();
+    $this->app['request']->cookies->set('remember_2fa', $cookie);
+
+    expect($this->manager->shouldSkipChallenge($this->fortress(), $this->createUser(), true, 'remember_2fa'))->toBeFalse();
+    expect(app('cookie')->getQueuedCookies())->toBeEmpty();
+    expect($this->manager->shouldSkipChallenge($this->fortress(), $user, true, 'remember_2fa'))->toBeTrue();
+});
+
+test('remembering a device announces it', function () {
+    Event::fake([TwoFactorTrustedDeviceRemembered::class]);
+    $user = userWithTwoFactor();
+
+    $deviceId = rememberDevice($user);
+
+    Event::assertDispatched(TwoFactorTrustedDeviceRemembered::class, fn ($event) => $event->user->is($user) && $event->deviceId === $deviceId);
+});
+
+test('revoking a device announces which one', function () {
+    Event::fake([TwoFactorTrustedDeviceRevoked::class]);
+    $user = userWithTwoFactor();
+    $deviceId = rememberDevice($user);
+
+    expect($this->manager->revoke($this->fortress(), $user, $deviceId + 1))->toBeFalse();
+    Event::assertNotDispatched(TwoFactorTrustedDeviceRevoked::class);
+
+    expect($this->manager->revoke($this->fortress(), $user, $deviceId))->toBeTrue();
+    Event::assertDispatched(TwoFactorTrustedDeviceRevoked::class, fn ($event) => $event->user->is($user) && $event->deviceId === $deviceId);
+});
+
+test('revoking every device announces how many', function () {
+    Event::fake([AllTwoFactorTrustedDevicesRevoked::class]);
+    $user = userWithTwoFactor();
+    rememberDevice($user);
+    rememberDevice($user);
+
+    expect($this->manager->revokeAll($this->fortress(), $user))->toBe(2);
+    Event::assertDispatchedTimes(AllTwoFactorTrustedDevicesRevoked::class, 1);
+    Event::assertDispatched(AllTwoFactorTrustedDevicesRevoked::class, fn ($event) => $event->user->is($user) && $event->count === 2);
+
+    expect($this->manager->revokeAll($this->fortress(), $user))->toBe(0);
+    Event::assertDispatchedTimes(AllTwoFactorTrustedDevicesRevoked::class, 1);
+});
+
+test('a user that is not an eloquent model can have trusted devices', function () {
+    // The events carry Eloquent users, so there is none for such a user.
+    Event::fake([TwoFactorTrustedDeviceRemembered::class, TwoFactorTrustedDeviceRevoked::class, AllTwoFactorTrustedDevicesRevoked::class]);
+    $user = new NonModelTwoFactorUser;
+
+    $deviceId = rememberDevice($user);
+    rememberDevice($user);
+
+    expect($this->manager->revoke($this->fortress(), $user, $deviceId))->toBeTrue();
+    expect($this->manager->revokeAll($this->fortress(), $user))->toBe(1);
+    Event::assertNothingDispatched();
+});

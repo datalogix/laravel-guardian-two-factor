@@ -5,79 +5,54 @@ namespace Datalogix\GuardianTwoFactor\Tests\Feature\Framework\Livewire\Pages;
 use Datalogix\Guardian\Actions\Login;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Support\AuthenticationFlowResult;
-use Datalogix\GuardianPluginKit\Testing\Attributes\WithFortresses;
+use Datalogix\Guardian\Support\Flow\PostAuthenticationFlowResult;
 use Datalogix\GuardianTwoFactor\Framework\Livewire\Pages\TwoFactorSetup;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\Hash;
 use Livewire\Livewire;
-use PHPUnit\Framework\Attributes\Group;
 use PragmaRX\Google2FA\Google2FA;
 
-#[Group('livewire')]
-class TwoFactorSetupForcedOnLoginTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(requireSetupOnLogin: true))];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    public function test_completing_forced_setup_and_continuing_authenticates_the_user(): void
-    {
-        $user = $this->createUser(['password' => Hash::make('secret123')]);
+pest()->group('livewire');
 
-        $result = app(Login::class)(['login' => $user->email, 'password' => 'secret123']);
-        $this->assertEquals(AuthenticationFlowResult::pending('two-factor-setup'), $result);
-        $this->assertFalse(Guardian::isAuthenticated());
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(requireSetupOnLogin: true))]);
+});
 
-        $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
-        $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
+test('completing forced setup and continuing authenticates the user', function () {
+    $user = $this->createUser(['password' => Hash::make('secret123')]);
+    session(['url.intended' => url('/somewhere')]);
 
-        $component->set('code', $code)->call('enable');
-        $this->assertTrue($component->get('awaitingContinueAfterSetup'));
+    $result = app(Login::class)(['identifier' => $user->email, 'password' => 'secret123']);
+    expect($result)->toEqual(PostAuthenticationFlowResult::pending('two-factor-setup'));
+    expect(Guardian::isAuthenticated())->toBeFalse();
 
-        $component->call('continueAfterSetup')->assertRedirect();
+    $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
+    $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
 
-        $this->assertTrue(Guardian::isAuthenticated());
-        $this->assertTrue(Guardian::user()->is($user->fresh()));
-    }
+    $component->set('code', $code)->call('enable');
+    expect($component->get('awaitingContinueAfterSetup'))->toBeTrue();
+    expect($component->get('recoveryCodes'))->toHaveCount(8);
+    expect(Guardian::isAuthenticated())->toBeFalse();
 
-    protected function withEmailVerification(): array
-    {
-        return [Fortress::make()->product()->default()->plugin(TwoFactorPlugin::make(requireSetupOnLogin: true))];
-    }
+    $component->call('continueAfterSetup')->assertRedirect(url('/somewhere'));
 
-    #[WithFortresses('withEmailVerification')]
-    public function test_continuing_sends_an_unverified_user_to_the_verification_prompt(): void
-    {
-        $user = $this->createUser(['password' => Hash::make('secret123'), 'email_verified_at' => null]);
+    expect(Guardian::isAuthenticated())->toBeTrue();
+    expect(Guardian::user()->is($user->fresh()))->toBeTrue();
+});
 
-        app(Login::class)(['login' => $user->email, 'password' => 'secret123']);
+test('continue after setup is a no op when not awaiting', function () {
+    $this->actingAs($this->createUser());
+    Guardian::markPasswordConfirmed();
 
-        $component = Livewire::test(TwoFactorSetup::class)->call('prepare');
-        $code = app(Google2FA::class)->getCurrentOtp($component->get('secret'));
+    Livewire::test(TwoFactorSetup::class)->call('continueAfterSetup')->assertNoRedirect();
+});
 
-        $component->set('code', $code)->call('enable');
+test('a guest is sent to the login and keeps the page asked for before', function () {
+    session(['url.intended' => url('/somewhere')]);
 
-        $component->call('continueAfterSetup')->assertRedirect(url('/email-verification/prompt'));
-    }
+    Livewire::test(TwoFactorSetup::class)->assertRedirect(url('/login'));
 
-    public function test_continue_after_setup_is_a_no_op_when_not_awaiting(): void
-    {
-        $this->actingAs($this->createUser());
-        Guardian::markPasswordConfirmed();
-
-        Livewire::test(TwoFactorSetup::class)->call('continueAfterSetup')->assertNoRedirect();
-    }
-
-    public function test_a_guest_is_sent_to_the_login_and_keeps_the_page_asked_for_before(): void
-    {
-        session(['url.intended' => url('/somewhere')]);
-
-        Livewire::test(TwoFactorSetup::class)->assertRedirect(url('/login'));
-
-        $this->assertSame(url('/somewhere'), session('url.intended'));
-
-    }
-}
+    expect(session('url.intended'))->toBe(url('/somewhere'));
+});

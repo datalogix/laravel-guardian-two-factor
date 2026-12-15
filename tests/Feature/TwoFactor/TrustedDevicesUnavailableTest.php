@@ -2,67 +2,51 @@
 
 namespace Datalogix\GuardianTwoFactor\Tests\Feature\TwoFactor;
 
-use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TrustedDevices;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
+use Datalogix\GuardianTwoFactor\Tests\Concerns\ReadsTheCurrentFortress;
 use Illuminate\Support\Facades\Schema;
 
-class TrustedDevicesUnavailableTest extends TestCase
-{
-    protected TrustedDevices $trustedDevices;
+uses(ReadsTheCurrentFortress::class);
 
-    protected function setUp(): void
-    {
-        parent::setUp();
+beforeEach(function () {
+    // An app that never enabled trusted devices: the migration never ran.
+    Schema::dropIfExists('guardian_two_factor_trusted_devices');
 
-        // An app that never enabled trusted devices: the migration never ran.
-        Schema::dropIfExists('two_factor_trusted_devices');
+    $this->trustedDevices = new TrustedDevices;
+});
 
-        $this->trustedDevices = new TrustedDevices;
-    }
+test('is available is false without the table', function () {
+    expect($this->trustedDevices->isAvailable())->toBeFalse();
+});
 
-    protected function fortress()
-    {
-        return Guardian::getCurrentOrDefaultFortress();
-    }
+test('issue returns null', function () {
+    expect($this->trustedDevices->issue($this->fortress(), $this->createUser(), 30))->toBeNull();
+});
 
-    public function test_is_available_is_false_without_the_table(): void
-    {
-        $this->assertFalse($this->trustedDevices->isAvailable());
-    }
+test('touch if valid returns false', function () {
+    expect($this->trustedDevices->touchIfValid($this->fortress(), $this->createUser(), 1, 'token'))->toBeFalse();
+});
 
-    public function test_issue_returns_null(): void
-    {
-        $this->assertNull($this->trustedDevices->issue($this->fortress(), $this->createUser(), 30));
-    }
+test('list returns an empty array', function () {
+    expect($this->trustedDevices->list($this->fortress(), $this->createUser()))->toBe([]);
+});
 
-    public function test_touch_if_valid_returns_false(): void
-    {
-        $this->assertFalse($this->trustedDevices->touchIfValid($this->fortress(), $this->createUser(), 1, 'token'));
-    }
+test('revoke returns false', function () {
+    expect($this->trustedDevices->revoke(1, $this->fortress(), $this->createUser()))->toBeFalse();
+});
 
-    public function test_list_returns_an_empty_array(): void
-    {
-        $this->assertSame([], $this->trustedDevices->list($this->fortress(), $this->createUser()));
-    }
+test('revoke all returns zero', function () {
+    expect($this->trustedDevices->revokeAll($this->fortress(), $this->createUser()))->toBe(0);
+});
 
-    public function test_revoke_returns_false(): void
-    {
-        $this->assertFalse($this->trustedDevices->revoke(1, $this->fortress(), $this->createUser()));
-    }
+test('prune returns zero', function () {
+    expect($this->trustedDevices->prune())->toBe(0);
+});
 
-    public function test_revoke_all_returns_zero(): void
-    {
-        $this->assertSame(0, $this->trustedDevices->revokeAll($this->fortress(), $this->createUser()));
-    }
+test('revoke everywhere returns zero', function () {
+    expect($this->trustedDevices->revokeEverywhere($this->createUser()))->toBe(0);
+});
 
-    public function test_prune_returns_zero(): void
-    {
-        $this->assertSame(0, $this->trustedDevices->prune());
-    }
-
-    public function test_revoke_everywhere_returns_zero(): void
-    {
-        $this->assertSame(0, $this->trustedDevices->revokeEverywhere($this->createUser()));
-    }
-}
+test('list everywhere returns an empty array', function () {
+    expect($this->trustedDevices->listEverywhere($this->createUser()))->toBe([]);
+});

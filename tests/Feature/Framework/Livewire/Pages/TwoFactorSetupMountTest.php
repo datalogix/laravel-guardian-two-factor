@@ -3,135 +3,126 @@
 namespace Datalogix\GuardianTwoFactor\Tests\Feature\Framework\Livewire\Pages;
 
 use Datalogix\Guardian\Fortress;
-use Datalogix\Guardian\Guardian;
-use Datalogix\GuardianPluginKit\Testing\Attributes\WithFortresses;
 use Datalogix\GuardianTwoFactor\Actions\EnableTwoFactor;
 use Datalogix\GuardianTwoFactor\Actions\PrepareTwoFactorSetup;
-use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Framework\Livewire\Pages\TwoFactorSetup;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
+use Datalogix\GuardianTwoFactor\Tests\Concerns\LogsInToMountTheSetup;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\RateLimiter;
 use Livewire\Livewire;
-use PHPUnit\Framework\Attributes\Group;
 use PragmaRX\Google2FA\Google2FA;
 
-#[Group('livewire')]
-class TwoFactorSetupMountTest extends TestCase
+use function Orchestra\Testbench\Pest\defineEnvironment;
+
+uses(LogsInToMountTheSetup::class);
+
+pest()->group('livewire');
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())]);
+});
+
+function enableTwoFactorFor($user): void
 {
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())];
-    }
-
-    protected function usingEmail(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(method: TwoFactorMethod::Email))];
-    }
-
-    protected function signIn()
-    {
-        $user = $this->createUser();
-        $this->actingAs($user);
-        Guardian::markPasswordConfirmed();
-
-        return $user;
-    }
-
-    protected function enableTwoFactorFor($user): void
-    {
-        $setup = app(PrepareTwoFactorSetup::class)($user);
-        $code = app(Google2FA::class)->getCurrentOtp($setup['secret']);
-        app(EnableTwoFactor::class)($user, ['code' => $code]);
-    }
-
-    public function test_guests_without_a_pending_setup_are_redirected_to_login(): void
-    {
-        Livewire::test(TwoFactorSetup::class)->assertRedirect();
-    }
-
-    public function test_mounting_for_an_already_enabled_user_reads_back_its_recovery_code_count(): void
-    {
-        $this->enableTwoFactorFor($this->signIn());
-
-        // A fresh mount reads the codes back from storage.
-        $component = Livewire::test(TwoFactorSetup::class)->assertOk();
-
-        $this->assertTrue($component->get('enabled'));
-        $this->assertTrue($component->get('canManageRecoveryCodes'));
-        $this->assertSame(8, $component->get('recoveryCodesCount'));
-        $this->assertSame([], $component->get('recoveryCodes'));
-    }
-
-    public function test_remounting_with_a_pending_totp_setup_rebuilds_its_qr_code(): void
-    {
-        app(PrepareTwoFactorSetup::class)($this->signIn());
-
-        $component = Livewire::test(TwoFactorSetup::class)->assertOk();
-
-        $this->assertFalse($component->get('enabled'));
-        $this->assertTrue($component->get('pending'));
-        $this->assertNotNull($component->get('secret'));
-        $this->assertNotNull($component->get('uri'));
-        $this->assertStringContainsString('<svg', $component->get('qrSvg'));
-    }
-
-    #[WithFortresses('usingEmail')]
-    public function test_remounting_with_a_pending_email_setup_restores_its_state_without_the_secret_or_a_qr_code(): void
-    {
-        Notification::fake();
-
-        app(PrepareTwoFactorSetup::class)($this->signIn(), TwoFactorMethod::Email);
-
-        $component = Livewire::test(TwoFactorSetup::class)->assertOk();
-
-        $this->assertFalse($component->get('enabled'));
-        $this->assertSame(TwoFactorMethod::Email, $component->get('method'));
-        $this->assertTrue($component->get('pending'));
-        $this->assertNull($component->get('secret'));
-        $this->assertNull($component->get('qrSvg'));
-        $this->assertNull($component->get('uri'));
-    }
-
-    public function test_it_reports_the_secret_as_unreadable_instead_of_crashing(): void
-    {
-        $user = $this->signIn();
-        $this->enableTwoFactorFor($user);
-
-        DB::table('users')->where('id', $user->id)->update(['two_factor_secret' => 'not-encrypted-data']);
-
-        // TwoFactorUser is scoped: a fresh one, like a new request, does not hold the old secret.
-        $this->app->forgetInstance(TwoFactorUser::class);
-
-        // actingAs() pinned the user from before the corruption.
-        $this->actingAs($user->fresh());
-
-        // mount() directly: rendering the view needs the optional tallkit package.
-        $component = new TwoFactorSetup;
-        $component->mount();
-
-        $this->assertTrue($component->enabled);
-        $this->assertTrue($component->secretUnreadable);
-        $this->assertSame([], $component->recoveryCodes);
-    }
-
-    public function test_trusted_devices_stay_empty_when_the_setup_user_is_resolved_but_not_authenticated(): void
-    {
-        $user = $this->signIn();
-        $this->enableTwoFactorFor($user);
-        $this->app['auth']->guard()->logout();
-        session()->flush();
-
-        // A pending setup of a user who has two-factor: Guardian::user() is still null.
-        TwoFactorPlugin::get()->startPendingTwoFactorSetup($user->fresh(), remember: false);
-
-        // mount() is exercised directly, for the same reason as above.
-        $component = new TwoFactorSetup;
-        $component->mount();
-
-        $this->assertTrue($component->enabled);
-        $this->assertSame([], $component->trustedDevices);
-    }
+    $setup = app(PrepareTwoFactorSetup::class)($user);
+    $code = app(Google2FA::class)->getCurrentOtp($setup['secret']);
+    app(EnableTwoFactor::class)($user, ['code' => $code]);
 }
+
+test('guests without a pending setup are redirected to login', function () {
+    Livewire::test(TwoFactorSetup::class)->assertRedirect();
+});
+
+test('mounting for an already enabled user reads back its recovery code count', function () {
+    enableTwoFactorFor($this->loginUser());
+
+    // A fresh mount reads the codes back from storage.
+    $component = Livewire::test(TwoFactorSetup::class)->assertOk();
+
+    expect($component->get('enabled'))->toBeTrue();
+    expect($component->get('canManageRecoveryCodes'))->toBeTrue();
+    expect($component->get('recoveryCodesCount'))->toBe(8);
+    expect($component->get('recoveryCodes'))->toBe([]);
+});
+
+test('remounting with a pending TOTP setup rebuilds its QR code', function () {
+    app(PrepareTwoFactorSetup::class)($this->loginUser());
+
+    $component = Livewire::test(TwoFactorSetup::class)->assertOk();
+
+    expect($component->get('enabled'))->toBeFalse();
+    expect($component->get('pending'))->toBeTrue();
+    expect($component->get('secret'))->not->toBeNull();
+    expect($component->get('uri'))->not->toBeNull();
+    expect($component->get('qrSvg'))->toContain('<svg');
+});
+
+it('reports the secret as unreadable instead of crashing', function () {
+    $user = $this->loginUser();
+    enableTwoFactorFor($user);
+
+    DB::table('users')->where('id', $user->id)->update(['two_factor_secret' => 'not-encrypted-data']);
+
+    // TwoFactorUser is scoped: a fresh one, like a new request, does not hold the old secret.
+    $this->app->forgetInstance(TwoFactorUser::class);
+
+    // actingAs() pinned the user from before the corruption.
+    $this->actingAs($user->fresh());
+
+    // mount() directly: rendering the view needs the optional tallkit package.
+    $component = new TwoFactorSetup;
+    $component->mount();
+
+    expect($component->enabled)->toBeTrue();
+    expect($component->secretUnreadable)->toBeTrue();
+    expect($component->recoveryCodes)->toBe([]);
+});
+
+test('trusted devices stay empty when the setup user is resolved but not authenticated', function () {
+    $user = $this->loginUser();
+    enableTwoFactorFor($user);
+    $this->app['auth']->guard()->logout();
+    session()->flush();
+
+    // A pending setup of a user who has two-factor: Guardian::user() is still null.
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($user->fresh(), remember: false);
+
+    // mount() is exercised directly, for the same reason as above.
+    $component = new TwoFactorSetup;
+    $component->mount();
+
+    expect($component->enabled)->toBeTrue();
+    expect($component->trustedDevices)->toBe([]);
+});
+
+test('continuing a log in no longer waiting sends the user to the login', function () {
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($this->createUser());
+    TwoFactorPlugin::get()->finishPendingTwoFactorSetup();
+
+    Livewire::test(TwoFactorSetup::class)
+        ->assertSet('awaitingContinueAfterSetup', true)
+        ->call('continueAfterSetup')
+        ->assertRedirect(url('/login'));
+
+    expect(TwoFactorPlugin::get()->hasPendingTwoFactorSetup())->toBeFalse();
+});
+
+test('continuing is a no op while the setup is not finished', function () {
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($this->createUser());
+
+    Livewire::test(TwoFactorSetup::class)
+        ->assertSet('awaitingContinueAfterSetup', false)
+        ->call('continueAfterSetup')
+        ->assertNoRedirect();
+});
+
+test('regenerating the recovery codes too often is told', function () {
+    enableTwoFactorFor($this->loginUser());
+    $page = Livewire::test(TwoFactorSetup::class);
+    RateLimiter::shouldReceive('hit')->andReturn(PHP_INT_MAX);
+    RateLimiter::shouldReceive('availableIn')->andReturn(42);
+
+    $page->call('regenerateRecoveryCodes')->assertSet('recoveryCodes', [])->assertHasNoErrors();
+});

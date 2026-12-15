@@ -4,95 +4,104 @@ namespace Datalogix\GuardianTwoFactor\Tests\Feature\TwoFactor;
 
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
+use Datalogix\Guardian\Testing\Fixtures\BareGuard;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSessionManager;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
+use Datalogix\GuardianTwoFactor\Tests\Concerns\ReadsTheCurrentFortress;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 
-class TwoFactorSessionManagerTest extends TestCase
-{
-    protected TwoFactorSessionManager $sessions;
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    protected function setUp(): void
-    {
-        parent::setUp();
+uses(ReadsTheCurrentFortress::class);
 
-        $this->sessions = app(TwoFactorSessionManager::class);
-    }
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())]);
+});
 
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())];
-    }
+beforeEach(function () {
+    $this->sessions = app(TwoFactorSessionManager::class);
+});
 
-    protected function fortress()
-    {
-        return Guardian::getCurrentOrDefaultFortress();
-    }
+test('challenge lifecycle', function () {
+    $user = $this->createUser();
 
-    public function test_challenge_lifecycle(): void
-    {
-        $user = $this->createUser();
+    $this->sessions->startChallenge($this->fortress(), $user, true, TwoFactorMethod::Totp);
 
-        $this->sessions->startChallenge($this->fortress(), $user, true, TwoFactorMethod::Totp);
+    $challenge = $this->sessions->getChallenge($this->fortress());
+    expect($challenge['user_id'])->toBe($user->id);
+    expect($challenge['remember'])->toBeTrue();
+    expect($challenge['method'])->toBe('totp');
 
-        $challenge = $this->sessions->getChallenge($this->fortress());
-        $this->assertSame($user->id, $challenge['user_id']);
-        $this->assertTrue($challenge['remember']);
-        $this->assertSame('totp', $challenge['method']);
+    $this->sessions->clearChallenge($this->fortress());
+    expect($this->sessions->getChallenge($this->fortress()))->toBeNull();
+});
 
-        $this->sessions->clearChallenge($this->fortress());
-        $this->assertNull($this->sessions->getChallenge($this->fortress()));
-    }
+test('setup lifecycle', function () {
+    $this->sessions->startSetup($this->fortress(), 'secret-value', TwoFactorMethod::Email);
 
-    public function test_setup_lifecycle(): void
-    {
-        $this->sessions->startSetup($this->fortress(), 'secret-value', TwoFactorMethod::Email);
+    $setup = $this->sessions->getSetup($this->fortress());
+    expect($setup['secret'])->toBe('secret-value');
+    expect($setup['method'])->toBe('email');
 
-        $setup = $this->sessions->getSetup($this->fortress());
-        $this->assertSame('secret-value', $setup['secret']);
-        $this->assertSame('email', $setup['method']);
+    $this->sessions->clearSetup($this->fortress());
+    expect($this->sessions->getSetup($this->fortress()))->toBeNull();
+});
 
-        $this->sessions->clearSetup($this->fortress());
-        $this->assertNull($this->sessions->getSetup($this->fortress()));
-    }
+test('pending setup lifecycle', function () {
+    $user = $this->createUser();
 
-    public function test_pending_setup_lifecycle(): void
-    {
-        $user = $this->createUser();
+    $this->sessions->startPendingSetup($this->fortress(), $user, false, TwoFactorMethod::Totp);
 
-        $this->sessions->startPendingSetup($this->fortress(), $user, false, TwoFactorMethod::Totp);
+    $pending = $this->sessions->getPendingSetup($this->fortress());
+    expect($pending['user_id'])->toBe($user->id);
+    expect($pending['remember'])->toBeFalse();
 
-        $pending = $this->sessions->getPendingSetup($this->fortress());
-        $this->assertSame($user->id, $pending['user_id']);
-        $this->assertFalse($pending['remember']);
+    $this->sessions->clearPendingSetup($this->fortress());
+    expect($this->sessions->getPendingSetup($this->fortress()))->toBeNull();
+});
 
-        $this->sessions->clearPendingSetup($this->fortress());
-        $this->assertNull($this->sessions->getPendingSetup($this->fortress()));
-    }
+test('finishing a pending setup that expired starts none', function () {
+    $this->sessions->startPendingSetup($this->fortress(), $this->createUser(), false, TwoFactorMethod::Totp);
+    $this->travel(TwoFactorPlugin::get()->getTwoFactorSetupExpireSeconds() + 1)->seconds();
 
-    public function test_a_pending_challenge_ends_once_the_password_changes(): void
-    {
-        $user = $this->createUser();
-        $this->sessions->startChallenge($this->fortress(), $user, false, TwoFactorMethod::Totp);
+    $this->sessions->finishPendingSetup($this->fortress());
 
-        $this->assertTrue($user->is(TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser()));
+    expect(session()->has(TwoFactorPlugin::get()->getPendingTwoFactorSetupSessionKey()))->toBeFalse();
+});
 
-        $user->forceFill(['password' => Hash::make('new-password')])->save();
+test('a pending challenge ends once the password changes', function () {
+    $user = $this->createUser();
+    $this->sessions->startChallenge($this->fortress(), $user, false, TwoFactorMethod::Totp);
 
-        $this->assertNull(TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser());
-    }
+    expect($user->is(TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser()))->toBeTrue();
 
-    public function test_a_pending_setup_ends_once_the_password_changes(): void
-    {
-        $user = $this->createUser();
-        $this->sessions->startPendingSetup($this->fortress(), $user, false, TwoFactorMethod::Totp);
+    $user->forceFill(['password' => Hash::make('new-password')])->save();
 
-        $this->assertTrue($user->is(TwoFactorPlugin::get()->getPendingTwoFactorSetupUser()));
+    expect(TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser())->toBeNull();
+});
 
-        $user->forceFill(['password' => Hash::make('new-password')])->save();
+test('a pending setup ends once the password changes', function () {
+    $user = $this->createUser();
+    $this->sessions->startPendingSetup($this->fortress(), $user, false, TwoFactorMethod::Totp);
 
-        $this->assertNull(TwoFactorPlugin::get()->getPendingTwoFactorSetupUser());
-    }
-}
+    expect($user->is(TwoFactorPlugin::get()->getPendingTwoFactorSetupUser()))->toBeTrue();
+
+    $user->forceFill(['password' => Hash::make('new-password')])->save();
+
+    expect(TwoFactorPlugin::get()->getPendingTwoFactorSetupUser())->toBeNull();
+});
+
+test('get pending two-factor challenge user is null for an unsupported guard', function () {
+    Auth::extend('bare', fn () => new BareGuard);
+    config(['auth.guards.bare' => ['driver' => 'bare']]);
+
+    $fortress = Fortress::make()->basic()->plugin(TwoFactorPlugin::make())->guard('bare');
+    Guardian::setCurrentFortress($fortress);
+
+    // The pending user cannot be resolved without a provider.
+    TwoFactorPlugin::get()->startTwoFactorChallenge($this->createUser());
+
+    expect(TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser())->toBeNull();
+});

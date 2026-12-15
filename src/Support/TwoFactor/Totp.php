@@ -2,6 +2,7 @@
 
 namespace Datalogix\GuardianTwoFactor\Support\TwoFactor;
 
+use Illuminate\Database\Eloquent\MissingAttributeException;
 use PragmaRX\Google2FA\Google2FA;
 
 class Totp
@@ -46,7 +47,12 @@ class Totp
         }
 
         if (method_exists($user, 'getEmailForVerification')) {
-            $email = $user->getEmailForVerification();
+            try {
+                $email = $user->getEmailForVerification();
+            } catch (MissingAttributeException) {
+                // A users table without the column, with `Model::shouldBeStrict()`.
+                $email = null;
+            }
 
             if (is_string($email) && filled($email)) {
                 $account = $email;

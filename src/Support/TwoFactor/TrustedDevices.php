@@ -2,46 +2,29 @@
 
 namespace Datalogix\GuardianTwoFactor\Support\TwoFactor;
 
+use Carbon\CarbonInterface;
 use Datalogix\Guardian\Fortress;
-use Datalogix\Guardian\Support\RequestOrigin;
-use Datalogix\GuardianPluginKit\Support\AuthenticatableType;
-use Datalogix\GuardianPluginKit\Support\Concerns\ForgetsUsers;
-use Datalogix\GuardianPluginKit\Support\DeviceName;
-use Datalogix\GuardianPluginKit\Support\HumanTime;
+use Datalogix\Guardian\Support\Database\AuthenticatableType;
+use Datalogix\Guardian\Support\Database\ForgetsUsers;
+use Datalogix\Guardian\Support\Database\HasTable;
+use Datalogix\Guardian\Support\HumanTime;
+use Datalogix\Guardian\Support\Requests\DeviceName;
+use Datalogix\Guardian\Support\Requests\RequestOrigin;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Query\Builder;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 class TrustedDevices
 {
-    use ForgetsUsers;
-
-    protected bool $available = false;
+    use ForgetsUsers, HasTable;
 
     public function table(): string
     {
-        return config('guardian-two-factor.table') ?? 'two_factor_trusted_devices';
-    }
-
-    public function connectionName(): ?string
-    {
-        return config('guardian.database_connection');
-    }
-
-    protected function query(): Builder
-    {
-        return DB::connection($this->connectionName())->table($this->table());
+        return config('guardian-two-factor.tables.trusted_devices') ?? 'guardian_two_factor_trusted_devices';
     }
 
     /**
-     * Remembered once found, for the request: a missing table is looked for again, as a migration may create it.
+     * @return array{id: int, token: string, expires_at: CarbonInterface}|null
      */
-    public function isAvailable(): bool
-    {
-        return $this->available = $this->available || Schema::connection($this->connectionName())->hasTable($this->table());
-    }
-
     public function issue(Fortress $fortress, Authenticatable $user, int $days = 30, ?string $name = null): ?array
     {
         if (! $this->isAvailable()) {
@@ -55,7 +38,7 @@ class TrustedDevices
 
         $id = $this->query()->insertGetId([
             ...$this->userAttributes($fortress, $user),
-            'name' => $name ?? DeviceName::fromUserAgent(RequestOrigin::userAgent(), translated: false),
+            'name' => $name ?? DeviceName::storableFromUserAgent(RequestOrigin::userAgent()),
             'ip_address' => RequestOrigin::ip(),
             'user_agent' => RequestOrigin::userAgent(),
             'token_hash' => $tokenHash,
@@ -106,6 +89,9 @@ class TrustedDevices
         return true;
     }
 
+    /**
+     * @return array<int, array<string, mixed>>
+     */
     public function list(Fortress $fortress, Authenticatable $user): array
     {
         if (! $this->isAvailable()) {
@@ -114,12 +100,12 @@ class TrustedDevices
 
         return $this->scopeForUser($this->query(), $fortress, $user)
             ->whereNull('revoked_at')
-            ->where(function ($query) {
+            ->where(function ($query): void {
                 $query->whereNull('expires_at')->orWhere('expires_at', '>', now());
             })
-            ->orderByDesc('last_used_at')
+            ->latest('last_used_at')
             ->get(['id', 'name', 'ip_address', 'user_agent', 'last_used_at', 'expires_at', 'created_at'])
-            ->map(fn ($row) => [...(array) $row, 'last_used' => HumanTime::describe($row->last_used_at)])
+            ->map(fn ($row): array => [...(array) $row, 'last_used' => app(HumanTime::class)->describe($row->last_used_at)])
             ->all();
     }
 
@@ -139,9 +125,9 @@ class TrustedDevices
             ->where('authenticatable_id', (string) $user->getAuthIdentifier())
             ->whereNull('revoked_at')
             ->where(fn ($query) => $query->whereNull('expires_at')->orWhere('expires_at', '>', now()))
-            ->orderByDesc('last_used_at')
+            ->latest('last_used_at')
             ->get(['fortress_id', 'name', 'ip_address', 'user_agent', 'last_used_at', 'expires_at', 'created_at'])
-            ->map(fn ($row) => (array) $row)
+            ->map(fn ($row): array => (array) $row)
             ->all();
     }
 
@@ -202,11 +188,11 @@ class TrustedDevices
         $cutoff = now()->subDays($retentionDays);
 
         return $this->query()
-            ->where(function ($query) use ($cutoff) {
-                $query->where(function ($expired) {
+            ->where(function ($query) use ($cutoff): void {
+                $query->where(function ($expired): void {
                     $expired->whereNotNull('expires_at')
                         ->where('expires_at', '<=', now());
-                })->orWhere(function ($revoked) use ($cutoff) {
+                })->orWhere(function ($revoked) use ($cutoff): void {
                     $revoked->whereNotNull('revoked_at')
                         ->where('revoked_at', '<=', $cutoff);
                 });
@@ -223,6 +209,9 @@ class TrustedDevices
             ->where('authenticatable_id', (string) $user->getAuthIdentifier());
     }
 
+    /**
+     * @return array<string, string>
+     */
     protected function userAttributes(Fortress $fortress, Authenticatable $user): array
     {
         return [

@@ -26,6 +26,7 @@ class TwoFactorLifecycleManager
 
         $this->twoFactorUser->saveTwoFactorSecret($user, $fortress, null);
         $this->twoFactorUser->saveTwoFactorRecoveryCodes($user, $fortress, []);
+        $this->twoFactorUser->saveTwoFactorPhone($user, null);
 
         // Nothing to tell, or to revoke, for a user who never had it on.
         if ($wasEnabled && $user instanceof Model) {
@@ -39,6 +40,9 @@ class TwoFactorLifecycleManager
         TwoFactorPlugin::get()->forgetRememberedTwoFactorDevice();
     }
 
+    /**
+     * @return list<string>
+     */
     public function regenerateRecoveryCodes(object $user): array
     {
         if (! $this->twoFactorUser->canStoreTwoFactorRecoveryCodes($user)) {
@@ -58,7 +62,7 @@ class TwoFactorLifecycleManager
 
         if ($user instanceof Model) {
             event(new TwoFactorRecoveryCodesRegenerated($fortress, $user, count($codes)));
-            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::RecoveryCodesRegenerated);
+            $fortress->recordAccountEvent($user, TwoFactorAccountEvent::TwoFactorRecoveryCodesRegenerated);
         }
 
         return $codes;

@@ -3,28 +3,19 @@
 namespace Datalogix\GuardianTwoFactor\Tests\Feature;
 
 use Datalogix\Guardian\Fortress;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 
-class GuardianServiceProviderMigrationsDisabledTest extends TestCase
-{
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))->emailVerification()];
-    }
+use function Orchestra\Testbench\Pest\defineEnvironment;
 
-    protected function getEnvironmentSetUp($app): void
-    {
-        parent::getEnvironmentSetUp($app);
+defineEnvironment(function ($app) {
+    $app['config']->set('guardian.migrations', false);
 
-        $app['config']->set('guardian.migrations', false);
-    }
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))->emailVerification()]);
+});
 
-    public function test_the_migrations_are_not_loaded_when_disabled(): void
-    {
-        $paths = implode('|', $this->app->make('migrator')->paths());
+test('the migrations are not loaded when disabled', function () {
+    $paths = implode('|', $this->loadedMigrations());
 
-        $this->assertStringNotContainsString('add_two_factor_columns_to_users_table', $paths);
-        $this->assertStringNotContainsString('create_two_factor_trusted_devices_table', $paths);
-    }
-}
+    expect($paths)->not->toContain('add_two_factor_columns_to_users_table');
+    expect($paths)->not->toContain('create_two_factor_trusted_devices_table');
+});

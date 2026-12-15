@@ -4,7 +4,7 @@ namespace Datalogix\GuardianTwoFactor\Framework\Livewire\Pages;
 
 use Datalogix\Guardian\Framework\Livewire\Pages\Page;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Routing\Redirector;
 use Datalogix\GuardianTwoFactor\Actions\ConfirmTwoFactorChallenge as ConfirmTwoFactorChallengeAction;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Exceptions\TwoFactorChallengeException;
@@ -39,6 +39,17 @@ class TwoFactorChallenge extends Page
         $this->method = TwoFactorPlugin::get()->getPendingTwoFactorChallengeMethod();
     }
 
+    protected function getViewData(): array
+    {
+        return [
+            'canRememberDevice' => TwoFactorPlugin::get()->shouldRememberTwoFactorOnDevice(),
+            'rememberDeviceDays' => TwoFactorPlugin::get()->getTwoFactorRememberForDays(),
+        ];
+    }
+
+    /**
+     * @return mixed
+     */
     public function submit()
     {
         return $this->forgettingSecrets(function () {
@@ -56,7 +67,7 @@ class TwoFactorChallenge extends Page
                 throw ValidationException::withMessages([$field => Arr::flatten($exception->errors())]);
             }
 
-            return Guardian::respondToAuthenticationFlow($result, Guardian::getLoginFeature()->getResponse());
+            return $result->toResponse(Guardian::getLoginFeature()->getResponse());
         }, 'code', 'recovery_code');
     }
 
@@ -66,7 +77,7 @@ class TwoFactorChallenge extends Page
             TwoFactorPlugin::get()->resendPendingTwoFactorChallengeCode();
         } catch (TwoFactorChallengeException $exception) {
             // Not under the code field: asking for a recovery code instead hides it.
-            $this->notifyFailure($exception);
+            $this->flashFailure($exception);
         }
     }
 }

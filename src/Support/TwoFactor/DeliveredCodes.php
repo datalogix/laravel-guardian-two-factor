@@ -2,7 +2,9 @@
 
 namespace Datalogix\GuardianTwoFactor\Support\TwoFactor;
 
-use Datalogix\GuardianPluginKit\Support\SessionState;
+use Datalogix\Guardian\Support\Security\KeyedHash;
+use Datalogix\Guardian\Support\Session\SessionState;
+use Datalogix\GuardianTwoFactor\Support\TwoFactor\Concerns\UpdatesSessionState;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
@@ -13,6 +15,8 @@ use Illuminate\Support\Str;
  */
 class DeliveredCodes
 {
+    use UpdatesSessionState;
+
     public const MAX_WRONG_ATTEMPTS = 5;
 
     protected const KEY = 'delivered_code';
@@ -25,10 +29,11 @@ class DeliveredCodes
     {
         $code = $this->generate();
 
-        $session = $this->state->update($sessionKey, fn (array $session) => [
+        $session = $this->updateState($sessionKey, fn (array $session): array => [
             ...$session,
-            // The id keeps the counters of each code apart: two users can get the same digits.
-            self::KEY => ['id' => Str::random(40), 'hash' => $this->hash($code), 'issued_at' => now()->timestamp],
+            // The id keeps the counters of each code apart: two users can get the same digits. Keyed, so the
+            // session store alone does not reveal the code.
+            self::KEY => ['id' => Str::random(40), 'hash' => KeyedHash::make($code), 'issued_at' => now()->timestamp],
         ], $ttl);
 
         return $session === null ? null : $code;
@@ -36,7 +41,7 @@ class DeliveredCodes
 
     public function verify(string $sessionKey, string $code, int|false|null $ttl): bool
     {
-        $delivered = $this->state->getValid($sessionKey, $ttl)[self::KEY] ?? null;
+        $delivered = $this->state->getUnexpired($sessionKey, $ttl)[self::KEY] ?? null;
 
         if (! is_array($delivered) || $this->hasExpired($delivered, $ttl)) {
             $this->discard($sessionKey, $ttl);
@@ -51,8 +56,8 @@ class DeliveredCodes
         $attempt = (int) $this->cache()->increment($attemptsKey);
 
         $valid = $attempt <= self::MAX_WRONG_ATTEMPTS
-            && hash_equals($delivered['hash'], $this->hash($this->normalize($code)))
-            // Claimed atomically, so concurrent requests sign in once.
+            && KeyedHash::check($this->normalize($code), $delivered['hash'])
+            // Claimed atomically, so concurrent requests log in once.
             && $this->cache()->add('guardian:two-factor:delivered-code-used:'.$id, true, $this->attemptsTtl($ttl));
 
         // The count stays until it expires, for requests still holding the old session.
@@ -83,7 +88,7 @@ class DeliveredCodes
 
     protected function discard(string $sessionKey, int|false|null $ttl): void
     {
-        $this->state->update($sessionKey, function (array $session) {
+        $this->updateState($sessionKey, function (array $session): array {
             unset($session[self::KEY]);
 
             return $session;
@@ -95,17 +100,12 @@ class DeliveredCodes
         return is_int($ttl) && $ttl > 0 ? $ttl : 86400;
     }
 
+    /**
+     * @param  array<string, mixed>  $delivered
+     */
     protected function hasExpired(array $delivered, int|false|null $ttl): bool
     {
         return is_int($ttl) && $ttl > 0 && ($delivered['issued_at'] + $ttl) < now()->timestamp;
-    }
-
-    /**
-     * Keyed, so the session store alone does not reveal the code.
-     */
-    protected function hash(string $code): string
-    {
-        return hash_hmac('sha256', $code, (string) config('app.key'));
     }
 
     protected function cache(): Repository

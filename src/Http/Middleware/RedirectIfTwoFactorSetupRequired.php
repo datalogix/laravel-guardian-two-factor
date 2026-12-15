@@ -10,8 +10,8 @@ use Illuminate\Support\Facades\Redirect;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Required two-factor for a session that never went through signing in since, like one a "remember me"
- * cookie signed back in, or one already open when it became required.
+ * Required two-factor for a session that never went through logging in since, like one a "remember me"
+ * cookie logged back in, or one already open when it became required.
  */
 class RedirectIfTwoFactorSetupRequired
 {
@@ -26,6 +26,6 @@ class RedirectIfTwoFactorSetupRequired
         }
 
         // Kept as the intended URL, where the user goes after setting it up.
-        return Redirect::guest(TwoFactorPlugin::get()->twoFactorSetupUrl());
+        return Redirect::guest(TwoFactorPlugin::get()->getTwoFactorSetupUrl());
     }
 }

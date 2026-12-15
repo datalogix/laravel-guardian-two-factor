@@ -4,73 +4,47 @@ namespace Datalogix\GuardianTwoFactor\Tests\Feature\Notifications;
 
 use Datalogix\GuardianTwoFactor\Notifications\TwoFactorCodeNotification;
 use Datalogix\GuardianTwoFactor\Notifications\TwoFactorSmsCodeNotification;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
+use Datalogix\GuardianTwoFactor\Tests\Fixtures\FakeVonageMessage;
 use Illuminate\Contracts\Queue\ShouldQueue;
-use Illuminate\Notifications\Messages\VonageMessage;
-use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 
-class TwoFactorNotificationsTest extends TestCase
-{
-    public function test_code_notification_is_queued_and_sent_by_mail(): void
-    {
-        $notification = new TwoFactorCodeNotification('123456', 'challenge');
+test('the code notification is queued and sent by mail', function () {
+    $notification = new TwoFactorCodeNotification('123456', 'challenge');
 
-        $this->assertInstanceOf(ShouldQueue::class, $notification);
-        $this->assertSame(['mail'], $notification->via($this->createUser()));
+    expect($notification)->toBeInstanceOf(ShouldQueue::class)
+        ->and($notification->via($this->createUser()))->toBe(['mail']);
 
-        $mail = $notification->toMail($this->createUser());
-        $this->assertStringContainsString('123456', implode(' ', $mail->introLines + $mail->outroLines));
-    }
+    $mail = $notification->toMail($this->createUser());
+    expect(implode(' ', $mail->introLines + $mail->outroLines))->toContain('123456');
+});
 
-    public function test_code_notification_mail_mentions_setup_when_in_setup_context(): void
-    {
-        $notification = new TwoFactorCodeNotification('654321', 'setup');
+test('the code mail mentions the setup in the setup context', function () {
+    $mail = (new TwoFactorCodeNotification('654321', 'setup'))->toMail($this->createUser());
 
-        $mail = $notification->toMail($this->createUser());
+    expect(implode(' ', $mail->introLines))->toContain('finish setting up two-factor authentication');
+});
 
-        $this->assertStringContainsString(
-            'finish setting up two-factor authentication',
-            implode(' ', $mail->introLines)
-        );
-    }
+test('the SMS notification goes through vonage', function () {
+    expect((new TwoFactorSmsCodeNotification('123456', 'challenge'))->via($this->createUser()))->toBe(['vonage']);
+});
 
-    public function test_sms_notification_routes_via_vonage(): void
-    {
-        $notification = new TwoFactorSmsCodeNotification('123456', 'challenge');
+test('the SMS notification builds nothing without the vonage channel', function () {
+    // VonageMessage does not exist here: toVonage() must degrade gracefully.
+    expect((new TwoFactorSmsCodeNotification('123456', 'challenge'))->toVonage($this->createUser()))->toBeNull();
+});
 
-        $this->assertSame(['vonage'], $notification->via($this->createUser()));
-    }
+test('the SMS notification builds a vonage message when the channel is installed', function () {
+    TwoFactorSmsCodeNotification::vonageMessageUsing(FakeVonageMessage::class);
 
-    public function test_sms_notification_returns_null_when_vonage_channel_is_unavailable(): void
-    {
-        // VonageMessage does not exist here: toVonage() must degrade gracefully.
-        $notification = new TwoFactorSmsCodeNotification('123456', 'challenge');
+    $message = (new TwoFactorSmsCodeNotification('123456', 'challenge'))->toVonage($this->createUser());
 
-        $this->assertNull($notification->toVonage($this->createUser()));
-    }
+    expect($message)->toBeInstanceOf(FakeVonageMessage::class)
+        ->and($message->content)->toContain('123456');
+});
 
-    #[RunInSeparateProcess]
-    public function test_sms_notification_builds_a_vonage_message_when_the_channel_is_available(): void
-    {
-        require __DIR__.'/../../Fixtures/stubs/VonageMessage.php';
+test('the vonage message mentions the setup in the setup context', function () {
+    TwoFactorSmsCodeNotification::vonageMessageUsing(FakeVonageMessage::class);
 
-        $notification = new TwoFactorSmsCodeNotification('123456', 'challenge');
+    $message = (new TwoFactorSmsCodeNotification('654321', 'setup'))->toVonage($this->createUser());
 
-        $message = $notification->toVonage($this->createUser());
-
-        $this->assertInstanceOf(VonageMessage::class, $message);
-        $this->assertStringContainsString('123456', $message->content);
-    }
-
-    #[RunInSeparateProcess]
-    public function test_sms_notification_mentions_setup_when_in_setup_context_via_vonage(): void
-    {
-        require __DIR__.'/../../Fixtures/stubs/VonageMessage.php';
-
-        $notification = new TwoFactorSmsCodeNotification('654321', 'setup');
-
-        $message = $notification->toVonage($this->createUser());
-
-        $this->assertStringContainsString('two-factor setup code', $message->content);
-    }
-}
+    expect($message->content)->toContain('two-factor setup code');
+});

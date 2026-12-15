@@ -5,70 +5,46 @@ namespace Datalogix\GuardianTwoFactor\Tests\Feature\Auth;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TrustedDevices;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\DB;
 
-class ForgetUserTest extends TestCase
+use function Orchestra\Testbench\Pest\defineEnvironment;
+
+const TABLES = ['guardian_two_factor_trusted_devices'];
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))]);
+});
+
+function keptAbout($user): void
 {
-    protected const TABLES = ['two_factor_trusted_devices'];
-
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(rememberOnDevice: true))];
-    }
-
-    protected function getEnvironmentSetUp($app): void
-    {
-        parent::getEnvironmentSetUp($app);
-
-        if ($this->name() === 'test_the_config_turns_it_off') {
-            $app['config']->set('guardian.forget_deleted_users', false);
-        }
-    }
-
-    protected function keptAbout($user): void
-    {
-        app(TrustedDevices::class)->issue(Guardian::getCurrentOrDefaultFortress(), $user);
-    }
-
-    protected function rowsOf($user): array
-    {
-        return collect(static::TABLES)
-            ->mapWithKeys(fn ($table) => [$table => DB::table($table)->where('authenticatable_id', (string) $user->getKey())->count()])
-            ->all();
-    }
-
-    public function test_forget_user_deletes_what_guardian_keeps_about_the_user_only(): void
-    {
-        $user = $this->createUser();
-        $other = $this->createUser();
-        $this->keptAbout($user);
-        $this->keptAbout($other);
-
-        Guardian::forgetUser($user);
-
-        $this->assertSame(array_fill_keys(static::TABLES, 0), $this->rowsOf($user));
-        $this->assertSame(array_fill_keys(static::TABLES, 1), $this->rowsOf($other));
-    }
-
-    public function test_deleting_the_user_forgets_it(): void
-    {
-        $user = $this->createUser();
-        $this->keptAbout($user);
-
-        $user->delete();
-
-        $this->assertSame(array_fill_keys(static::TABLES, 0), $this->rowsOf($user));
-    }
-
-    public function test_the_config_turns_it_off(): void
-    {
-        $user = $this->createUser();
-        $this->keptAbout($user);
-
-        $user->delete();
-
-        $this->assertSame(array_fill_keys(static::TABLES, 1), $this->rowsOf($user));
-    }
+    app(TrustedDevices::class)->issue(Guardian::getCurrentOrDefaultFortress(), $user);
 }
+
+function rowsOf($user): array
+{
+    return collect(TABLES)
+        ->mapWithKeys(fn ($table) => [$table => DB::table($table)->where('authenticatable_id', (string) $user->getKey())->count()])
+        ->all();
+}
+
+test('forget user deletes what Guardian keeps about the user only', function () {
+    $user = $this->createUser();
+    $other = $this->createUser();
+    keptAbout($user);
+    keptAbout($other);
+
+    Guardian::forgetUser($user);
+
+    expect(rowsOf($user))->toBe(array_fill_keys(TABLES, 0));
+    expect(rowsOf($other))->toBe(array_fill_keys(TABLES, 1));
+});
+
+test('deleting the user forgets it', function () {
+    $user = $this->createUser();
+    keptAbout($user);
+
+    $user->delete();
+
+    expect(rowsOf($user))->toBe(array_fill_keys(TABLES, 0));
+});

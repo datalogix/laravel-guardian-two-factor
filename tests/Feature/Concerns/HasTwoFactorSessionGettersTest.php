@@ -9,86 +9,99 @@ use Datalogix\GuardianTwoFactor\Actions\EnableTwoFactor;
 use Datalogix\GuardianTwoFactor\Actions\PrepareTwoFactorSetup;
 use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Notifications\TwoFactorCodeNotification;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 
-class HasTwoFactorSessionGettersTest extends TestCase
+use function Orchestra\Testbench\Pest\defineEnvironment;
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(method: TwoFactorMethod::Email))]);
+});
+
+function enableTwoFactorAndLogin(): array
 {
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make(method: TwoFactorMethod::Email))];
-    }
+    $user = test()->createUser(['password' => Hash::make('secret123')]);
+    test()->actingAs($user);
+    Guardian::markPasswordConfirmed();
+    $setup = app(PrepareTwoFactorSetup::class)($user, TwoFactorMethod::Email);
+    $code = test()->lastDeliveredCode();
+    app(EnableTwoFactor::class)($user, ['code' => $code]);
+    app('auth')->guard()->logout();
+    session()->flush();
 
-    protected function enableTwoFactorAndLogin(): array
-    {
-        $user = $this->createUser(['password' => Hash::make('secret123')]);
-        $this->actingAs($user);
-        Guardian::markPasswordConfirmed();
-        $setup = app(PrepareTwoFactorSetup::class)($user, TwoFactorMethod::Email);
-        $code = $this->lastDeliveredCode();
-        app(EnableTwoFactor::class)($user, ['code' => $code]);
-        $this->app['auth']->guard()->logout();
-        session()->flush();
+    Notification::fake();
+    app(Login::class)(['identifier' => $user->email, 'password' => 'secret123'], remember: true);
 
-        Notification::fake();
-        app(Login::class)(['login' => $user->email, 'password' => 'secret123'], remember: true);
-
-        return [$user->fresh(), $setup['secret']];
-    }
-
-    public function test_challenge_session_getters_reflect_the_pending_challenge(): void
-    {
-        [$user] = $this->enableTwoFactorAndLogin();
-
-        $this->assertIsArray(TwoFactorPlugin::get()->getTwoFactorChallengeSession());
-        $this->assertTrue(TwoFactorPlugin::get()->getTwoFactorChallengeRemember());
-        $this->assertSame(TwoFactorMethod::Email, TwoFactorPlugin::get()->getPendingTwoFactorChallengeMethod());
-        $this->assertTrue(TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser()->is($user));
-    }
-
-    public function test_resend_returns_false_without_a_pending_challenge(): void
-    {
-        $this->assertFalse(TwoFactorPlugin::get()->resendPendingTwoFactorChallengeCode());
-    }
-
-    public function test_resend_dispatches_a_new_code_for_a_pending_email_challenge(): void
-    {
-        Notification::fake();
-
-        $this->enableTwoFactorAndLogin();
-
-        $this->assertTrue(TwoFactorPlugin::get()->resendPendingTwoFactorChallengeCode());
-
-        Notification::assertSentOnDemand(TwoFactorCodeNotification::class);
-    }
-
-    public function test_pending_setup_session_getters(): void
-    {
-        $user = $this->createUser();
-
-        TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: true, method: TwoFactorMethod::Email);
-
-        $this->assertIsArray(TwoFactorPlugin::get()->getPendingTwoFactorSetupSession());
-        $this->assertTrue(TwoFactorPlugin::get()->hasPendingTwoFactorSetup());
-        $this->assertTrue(TwoFactorPlugin::get()->getPendingTwoFactorSetupUser()->is($user));
-        $this->assertTrue(TwoFactorPlugin::get()->getPendingTwoFactorSetupRemember());
-        $this->assertSame(TwoFactorMethod::Email, TwoFactorPlugin::get()->getPendingTwoFactorSetupMethod());
-    }
-
-    public function test_complete_pending_two_factor_setup_login_returns_false_without_a_pending_user(): void
-    {
-        $this->assertFalse(TwoFactorPlugin::get()->completePendingTwoFactorSetupLogin());
-    }
-
-    public function test_complete_pending_two_factor_setup_login_finalizes_authentication(): void
-    {
-        $user = $this->createUser();
-        TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: false);
-
-        $this->assertTrue(TwoFactorPlugin::get()->completePendingTwoFactorSetupLogin());
-        $this->assertTrue(Guardian::isAuthenticated());
-        $this->assertTrue(Guardian::user()->is($user));
-    }
+    return [$user->fresh(), $setup['secret']];
 }
+
+test('challenge session getters reflect the pending challenge', function () {
+    [$user] = enableTwoFactorAndLogin();
+
+    expect(TwoFactorPlugin::get()->getTwoFactorChallengeSession())->toBeArray();
+    expect(TwoFactorPlugin::get()->getTwoFactorChallengeRemember())->toBeTrue();
+    expect(TwoFactorPlugin::get()->getPendingTwoFactorChallengeMethod())->toBe(TwoFactorMethod::Email);
+    expect(TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser()->is($user))->toBeTrue();
+});
+
+test('resend returns false without a pending challenge', function () {
+    expect(TwoFactorPlugin::get()->resendPendingTwoFactorChallengeCode())->toBeFalse();
+});
+
+test('resend dispatches a new code for a pending email challenge', function () {
+    Notification::fake();
+
+    enableTwoFactorAndLogin();
+
+    expect(TwoFactorPlugin::get()->resendPendingTwoFactorChallengeCode())->toBeTrue();
+
+    Notification::assertSentOnDemand(TwoFactorCodeNotification::class);
+});
+
+test('pending setup session getters', function () {
+    $user = $this->createUser();
+
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($user, remember: true, method: TwoFactorMethod::Email);
+
+    expect(TwoFactorPlugin::get()->getPendingTwoFactorSetupSession())->toBeArray();
+    expect(TwoFactorPlugin::get()->hasPendingTwoFactorSetup())->toBeTrue();
+    expect(TwoFactorPlugin::get()->getPendingTwoFactorSetupUser()->is($user))->toBeTrue();
+    expect(TwoFactorPlugin::get()->getPendingTwoFactorSetupRemember())->toBeTrue();
+    expect(TwoFactorPlugin::get()->getPendingTwoFactorSetupMethod())->toBe(TwoFactorMethod::Email);
+});
+
+test('complete pending two-factor setup login returns null without a pending user', function () {
+    expect(TwoFactorPlugin::get()->completePendingTwoFactorSetupLogin())->toBeNull();
+});
+
+test('complete pending two-factor setup login waits for the setup to be finished', function () {
+    $user = $this->createUser(['password' => Hash::make('secret123')]);
+    TwoFactorPlugin::get()->configure(requireSetupOnLogin: true);
+    app(Login::class)(['identifier' => $user->email, 'password' => 'secret123']);
+
+    expect(TwoFactorPlugin::get()->hasFinishedPendingTwoFactorSetup())->toBeFalse();
+    expect(TwoFactorPlugin::get()->completePendingTwoFactorSetupLogin())->toBeNull();
+    expect(TwoFactorPlugin::get()->hasPendingTwoFactorSetup())->toBeTrue();
+    expect(Guardian::isAuthenticated())->toBeFalse();
+});
+
+test('complete pending two-factor setup login finalizes authentication', function () {
+    $user = $this->createUser(['password' => Hash::make('secret123')]);
+    TwoFactorPlugin::get()->configure(requireSetupOnLogin: true);
+    app(Login::class)(['identifier' => $user->email, 'password' => 'secret123']);
+    TwoFactorPlugin::get()->finishPendingTwoFactorSetup();
+
+    expect(TwoFactorPlugin::get()->completePendingTwoFactorSetupLogin()->isAuthenticated())->toBeTrue();
+    expect(Guardian::isAuthenticated())->toBeTrue();
+    expect(Guardian::user()->is($user))->toBeTrue();
+});
+
+test('complete pending two-factor setup login forgets a setup no log in waits on', function () {
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($this->createUser());
+    TwoFactorPlugin::get()->finishPendingTwoFactorSetup();
+
+    expect(TwoFactorPlugin::get()->completePendingTwoFactorSetupLogin())->toBeNull();
+    expect(TwoFactorPlugin::get()->hasPendingTwoFactorSetup())->toBeFalse();
+    expect(Guardian::isAuthenticated())->toBeFalse();
+});

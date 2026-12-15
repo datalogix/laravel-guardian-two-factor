@@ -23,372 +23,345 @@ use Datalogix\GuardianTwoFactor\Support\TwoFactor\Totp;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorChallengeVerifier;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSetupContext;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
-use Datalogix\GuardianTwoFactor\Tests\TestCase;
+use Datalogix\GuardianTwoFactor\Tests\Fixtures\NonModelTwoFactorUser;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Notification;
 use Livewire\Livewire;
 use Mockery;
-use PHPUnit\Framework\Attributes\Group;
 use PragmaRX\Google2FA\Google2FA;
 
-class TwoFactorSetupFlowTest extends TestCase
+use function Orchestra\Testbench\Pest\defineEnvironment;
+
+defineEnvironment(function () {
+    $this->withFortresses(fn (): array => [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())]);
+});
+
+function confirmPassword(): void
 {
-    protected function fortresses(): array
-    {
-        return [Fortress::make()->basic()->plugin(TwoFactorPlugin::make())];
-    }
-
-    protected function confirmPassword(): void
-    {
-        Guardian::markPasswordConfirmed();
-    }
-
-    public function test_enabling_two_factor_requires_a_recently_confirmed_password(): void
-    {
-        $user = $this->createUser();
-        $this->actingAs($user);
-
-        $this->expectException(PasswordConfirmationException::class);
-        $this->expectExceptionMessage(TwoFactorPasswordConfirmationException::requiredForEnablingTwoFactor()->getMessage());
-
-        app(PrepareTwoFactorSetup::class)($user);
-    }
-
-    public function test_prepare_returns_a_secret_uri_and_qr_code(): void
-    {
-        $user = $this->createUser();
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        $setup = app(PrepareTwoFactorSetup::class)($user);
-
-        $this->assertArrayHasKey('secret', $setup);
-        $this->assertArrayHasKey('uri', $setup);
-        $this->assertArrayHasKey('qr_svg', $setup);
-        $this->assertSame('totp', $setup['method']);
-        $this->assertStringContainsString('<svg', $setup['qr_svg']);
-    }
-
-    public function test_enable_activates_two_factor_with_a_valid_code(): void
-    {
-        Event::fake([TwoFactorEnabled::class]);
-
-        $user = $this->createUser();
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        $setup = app(PrepareTwoFactorSetup::class)($user);
-        $code = app(Google2FA::class)->getCurrentOtp($setup['secret']);
-
-        $recoveryCodes = app(EnableTwoFactor::class)($user, ['code' => $code]);
-
-        $this->assertCount(8, $recoveryCodes);
-
-        $fortress = Guardian::getCurrentOrDefaultFortress();
-        $this->assertTrue(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), $fortress));
-
-        Event::assertDispatched(TwoFactorEnabled::class);
-    }
-
-    public function test_enable_rejects_an_invalid_code(): void
-    {
-        $user = $this->createUser();
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        app(PrepareTwoFactorSetup::class)($user);
-
-        $this->expectException(TwoFactorSetupException::class);
-        $this->expectExceptionMessage(TwoFactorSetupException::invalidCode()->getMessage());
-
-        app(EnableTwoFactor::class)($user, ['code' => '000000']);
-    }
-
-    public function test_enable_fails_without_a_prior_prepare_call(): void
-    {
-        $user = $this->createUser();
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        $this->expectException(TwoFactorSetupException::class);
-        $this->expectExceptionMessage(TwoFactorSetupException::missingPendingSecret()->getMessage());
-
-        app(EnableTwoFactor::class)($user, ['code' => '123456']);
-    }
-
-    public function test_disable_requires_a_recently_confirmed_password(): void
-    {
-        $user = $this->enableTwoFactorFor($this->createUser());
-        $this->actingAs($user);
-
-        $this->expectException(PasswordConfirmationException::class);
-        $this->expectExceptionMessage(TwoFactorPasswordConfirmationException::requiredForDisablingTwoFactor()->getMessage());
-
-        app(DisableTwoFactor::class)($user);
-    }
-
-    public function test_disable_clears_the_secret_and_recovery_codes(): void
-    {
-        Event::fake([TwoFactorDisabled::class]);
-
-        $user = $this->enableTwoFactorFor($this->createUser());
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        app(DisableTwoFactor::class)($user);
-
-        $fortress = Guardian::getCurrentOrDefaultFortress();
-        $this->assertFalse(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), $fortress));
-
-        Event::assertDispatched(TwoFactorDisabled::class);
-    }
-
-    public function test_the_method_can_be_given_by_its_name(): void
-    {
-        $this->assertSame(TwoFactorMethod::Email, TwoFactorPlugin::for(Fortress::make()->basic()->plugin(TwoFactorPlugin::make(method: 'email')))->getTwoFactorMethod());
-    }
-
-    public function test_a_method_that_does_not_exist_is_told_on_configuring(): void
-    {
-        $this->expectException(TwoFactorConfigurationException::class);
-        $this->expectExceptionMessage('[whatsapp]');
-
-        Fortress::make()->basic()->plugin(TwoFactorPlugin::make(method: 'whatsapp'));
-    }
-
-    public function test_enabling_keeps_this_browser_remembered(): void
-    {
-        $user = $this->createUser();
-        $this->actingAs($user);
-        $this->confirmPassword();
-        $recaller = Guardian::auth()->getRecallerName();
-        $this->app['request']->cookies->set($recaller, $user->getKey().'|old|hash');
-
-        $setup = app(PrepareTwoFactorSetup::class)($user);
-        app(EnableTwoFactor::class)($user, ['code' => app(Google2FA::class)->getCurrentOtp($setup['secret'])]);
-
-        $this->assertStringContainsString('|'.$user->fresh()->remember_token.'|', app('cookie')->queued($recaller)?->getValue() ?? '');
-    }
-
-    public function test_a_setup_left_by_another_user_is_not_offered(): void
-    {
-        $left = $this->createUser();
-        TwoFactorPlugin::get()->startTwoFactorSetup(app(Totp::class)->generateSecret(), TwoFactorMethod::Totp, $left);
-
-        $this->assertNull(app(TwoFactorSetupContext::class)->pendingSetup($this->createUser()));
-        $this->assertNotNull(app(TwoFactorSetupContext::class)->pendingSetup($left));
-    }
-
-    public function test_signing_in_to_set_up_two_factor_drops_a_setup_left_in_the_browser(): void
-    {
-        TwoFactorPlugin::get()->startTwoFactorSetup(app(Totp::class)->generateSecret(), TwoFactorMethod::Totp, $this->createUser());
-
-        TwoFactorPlugin::get()->startPendingTwoFactorSetup($this->createUser());
-
-        $this->assertNull(TwoFactorPlugin::get()->getTwoFactorSetupSession());
-    }
-
-    public function test_recovery_codes_are_not_made_without_two_factor(): void
-    {
-        Event::fake([TwoFactorRecoveryCodesRegenerated::class]);
-        $user = $this->createUser();
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        $this->assertSame([], app(RegenerateTwoFactorRecoveryCodes::class)($user));
-        Event::assertNotDispatched(TwoFactorRecoveryCodesRegenerated::class);
-    }
-
-    #[Group('livewire')]
-    public function test_the_livewire_page_tells_why_two_factor_cannot_be_disabled(): void
-    {
-        $alerts = new class
-        {
-            public array $sent = [];
-
-            public function alert(string $message, ?string $type = null): void
-            {
-                $this->sent[] = [$message, $type];
-            }
-        };
-        $this->app->instance('tallkit', $alerts);
-        TwoFactorPlugin::get()->configure(requireSetupOnLogin: true);
-        $user = $this->enableTwoFactorFor($this->createUser());
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        Livewire::test(TwoFactorSetup::class)->call('disable');
-
-        $this->assertSame([TwoFactorSetupException::requiredByFortress()->getMessage(), 'danger'], $alerts->sent[0]);
-    }
-
-    #[Group('livewire')]
-    public function test_the_livewire_page_shows_the_recovery_codes_once(): void
-    {
-        $user = $this->enableTwoFactorFor($this->createUser());
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        $page = Livewire::test(TwoFactorSetup::class)->call('regenerateRecoveryCodes');
-        $this->assertCount(8, $page->get('recoveryCodes'));
-
-        $page->call('revokeAllTrustedDevices');
-        $this->assertSame([], $page->get('recoveryCodes'));
-    }
-
-    public function test_disabling_without_two_factor_tells_nobody(): void
-    {
-        Event::fake([TwoFactorDisabled::class, AccountEventRecorded::class]);
-        $user = $this->createUser();
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        app(DisableTwoFactor::class)($user);
-
-        Event::assertNotDispatched(TwoFactorDisabled::class);
-        Event::assertNotDispatched(AccountEventRecorded::class);
-    }
-
-    public function test_regenerate_recovery_codes_returns_a_fresh_set(): void
-    {
-        Event::fake([TwoFactorRecoveryCodesRegenerated::class]);
-
-        $user = $this->enableTwoFactorFor($this->createUser());
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        $codes = app(RegenerateTwoFactorRecoveryCodes::class)($user);
-
-        $this->assertCount(8, $codes);
-
-        Event::assertDispatched(TwoFactorRecoveryCodesRegenerated::class);
-    }
-
-    public function test_regenerate_recovery_codes_requires_a_recently_confirmed_password(): void
-    {
-        $user = $this->enableTwoFactorFor($this->createUser());
-        $this->actingAs($user);
-
-        $this->expectException(PasswordConfirmationException::class);
-        $this->expectExceptionMessage(TwoFactorPasswordConfirmationException::requiredForRegeneratingRecoveryCodes()->getMessage());
-
-        app(RegenerateTwoFactorRecoveryCodes::class)($user);
-    }
-
-    public function test_the_code_that_enabled_two_factor_cannot_answer_the_challenge(): void
-    {
-        $user = $this->createUser();
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        $setup = app(PrepareTwoFactorSetup::class)($user);
-        $code = app(Google2FA::class)->getCurrentOtp($setup['secret']);
-        app(EnableTwoFactor::class)($user, ['code' => $code]);
-
-        $result = app(TwoFactorChallengeVerifier::class)->verify($user->fresh(), Guardian::getCurrentOrDefaultFortress(), $code);
-
-        $this->assertFalse($result->isValid());
-    }
-
-    public function test_a_pending_sign_in_cannot_prepare_setup_once_two_factor_is_enabled(): void
-    {
-        $user = $this->enableTwoFactorFor($this->createUser());
-
-        $this->expectException(TwoFactorSetupException::class);
-        $this->expectExceptionMessage(TwoFactorSetupException::alreadyEnabled()->getMessage());
-
-        app(PrepareTwoFactorSetup::class)($user);
-    }
-
-    public function test_a_pending_sign_in_cannot_replace_a_secret_enabled_meanwhile(): void
-    {
-        $user = $this->enableTwoFactorFor($this->createUser());
-        $secret = app(TwoFactorUser::class)->getTwoFactorSecret($user, Guardian::getCurrentOrDefaultFortress());
-        TwoFactorPlugin::get()->startTwoFactorSetup($pendingSecret = app(Totp::class)->generateSecret(), TwoFactorMethod::Totp);
-
-        try {
-            app(EnableTwoFactor::class)($user, ['code' => $this->nextOtp($pendingSecret)]);
-            $this->fail('The pending setup replaced the enabled secret.');
-        } catch (TwoFactorSetupException) {
-            // expected
-        }
-
-        $this->assertSame($secret, app(TwoFactorUser::class)->getTwoFactorSecret($user->fresh(), Guardian::getCurrentOrDefaultFortress()));
-        $this->assertFalse(Guardian::isAuthenticated());
-    }
-
-    protected function enableTwoFactorFor($user)
-    {
-        $this->actingAs($user);
-        $this->confirmPassword();
-
-        $setup = app(PrepareTwoFactorSetup::class)($user);
-        $code = app(Google2FA::class)->getCurrentOtp($setup['secret']);
-
-        app(EnableTwoFactor::class)($user, ['code' => $code]);
-
-        $this->app['auth']->guard()->logout();
-        session()->flush();
-
-        return $user->fresh();
-    }
-
-    #[Group('livewire')]
-    public function test_users_who_cannot_access_the_fortress_are_forbidden_from_mounting_setup(): void
-    {
-        $user = $this->createUser(['can_access' => false]);
-        $this->actingAs($user);
-        Guardian::markPasswordConfirmed();
-
-        Livewire::test(TwoFactorSetup::class)->assertForbidden();
-    }
-
-    public function test_enable_itself_requires_a_recently_confirmed_password(): void
-    {
-        // EnableTwoFactor's own guard, without PrepareTwoFactorSetup throwing first.
-        $user = $this->createUser();
-        $this->actingAs($user);
-
-        $this->expectException(PasswordConfirmationException::class);
-        $this->expectExceptionMessage(TwoFactorPasswordConfirmationException::requiredForEnablingTwoFactor()->getMessage());
-
-        app(EnableTwoFactor::class)($user, ['code' => '123456']);
-    }
-
-    public function test_it_throws_when_the_totp_account_label_cannot_be_resolved(): void
-    {
-        // Only a custom Totp binding can return a blank label: simulated with a partial mock.
-        $totp = Mockery::mock(Totp::class)->makePartial();
-        $totp->shouldReceive('resolveAccountLabel')->andReturn('');
-        $this->app->instance(Totp::class, $totp);
-
-        $user = $this->createUser();
-        $this->actingAs($user);
-        Guardian::markPasswordConfirmed();
-        TwoFactorPlugin::get()->startTwoFactorSetup('JBSWY3DPEHPK3PXP', user: $user);
-
-        try {
-            app(PrepareTwoFactorSetup::class)($user);
-            $this->fail('The setup was prepared.');
-        } catch (TwoFactorSetupException $exception) {
-            $this->assertSame(TwoFactorSetupException::invalidAccountLabel()->getMessage(), $exception->getMessage());
-        }
-
-        // Refused before anything changed: the setup in progress is kept.
-        $this->assertSame('JBSWY3DPEHPK3PXP', TwoFactorPlugin::get()->getTwoFactorSetupSession($user)['secret']);
-    }
-
-    public function test_preparing_setup_for_a_delivery_based_method_sends_a_code(): void
-    {
-        Notification::fake();
-
-        $user = $this->createUser();
-        $this->actingAs($user);
-        Guardian::markPasswordConfirmed();
-
-        app(PrepareTwoFactorSetup::class)($user, TwoFactorMethod::Email);
-
-        Notification::assertSentOnDemand(TwoFactorCodeNotification::class);
-    }
+    Guardian::markPasswordConfirmed();
 }
+
+function enableTwoFactorFor($user)
+{
+    test()->actingAs($user);
+    confirmPassword();
+
+    $setup = app(PrepareTwoFactorSetup::class)($user);
+    $code = app(Google2FA::class)->getCurrentOtp($setup['secret']);
+
+    app(EnableTwoFactor::class)($user, ['code' => $code]);
+
+    app('auth')->guard()->logout();
+    session()->flush();
+
+    return $user->fresh();
+}
+
+test('enabling two-factor requires a recently confirmed password', function () {
+    $user = $this->createUser();
+    $this->actingAs($user);
+
+    $this->expectException(PasswordConfirmationException::class);
+    $this->expectExceptionMessage(TwoFactorPasswordConfirmationException::requiredForEnablingTwoFactor()->getMessage());
+
+    app(PrepareTwoFactorSetup::class)($user);
+});
+
+test('prepare returns a secret URI and QR code', function () {
+    $user = $this->createUser();
+    $this->actingAs($user);
+    confirmPassword();
+
+    $setup = app(PrepareTwoFactorSetup::class)($user);
+
+    expect($setup)->toHaveKey('secret');
+    expect($setup)->toHaveKey('uri');
+    expect($setup)->toHaveKey('qr_svg');
+    expect($setup['method'])->toBe('totp');
+    expect($setup['qr_svg'])->toContain('<svg');
+});
+
+test('enable activates two-factor with a valid code', function () {
+    Event::fake([TwoFactorEnabled::class]);
+
+    $user = $this->createUser();
+    $this->actingAs($user);
+    confirmPassword();
+
+    $setup = app(PrepareTwoFactorSetup::class)($user);
+    $code = app(Google2FA::class)->getCurrentOtp($setup['secret']);
+
+    $recoveryCodes = app(EnableTwoFactor::class)($user, ['code' => $code]);
+
+    expect($recoveryCodes)->toHaveCount(8);
+
+    $fortress = Guardian::getCurrentOrDefaultFortress();
+    expect(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), $fortress))->toBeTrue();
+
+    Event::assertDispatched(TwoFactorEnabled::class);
+});
+
+test('enable rejects an invalid code', function () {
+    $user = $this->createUser();
+    $this->actingAs($user);
+    confirmPassword();
+
+    app(PrepareTwoFactorSetup::class)($user);
+
+    $this->expectException(TwoFactorSetupException::class);
+    $this->expectExceptionMessage(TwoFactorSetupException::invalidCode()->getMessage());
+
+    app(EnableTwoFactor::class)($user, ['code' => '000000']);
+});
+
+test('enable fails without a prior prepare call', function () {
+    $user = $this->createUser();
+    $this->actingAs($user);
+    confirmPassword();
+
+    $this->expectException(TwoFactorSetupException::class);
+    $this->expectExceptionMessage(TwoFactorSetupException::missingPendingSecret()->getMessage());
+
+    app(EnableTwoFactor::class)($user, ['code' => '123456']);
+});
+
+test('disable requires a recently confirmed password', function () {
+    $user = enableTwoFactorFor($this->createUser());
+    $this->actingAs($user);
+
+    $this->expectException(PasswordConfirmationException::class);
+    $this->expectExceptionMessage(TwoFactorPasswordConfirmationException::requiredForDisablingTwoFactor()->getMessage());
+
+    app(DisableTwoFactor::class)($user);
+});
+
+test('disable clears the secret and recovery codes', function () {
+    Event::fake([TwoFactorDisabled::class]);
+
+    $user = enableTwoFactorFor($this->createUser());
+    $this->actingAs($user);
+    confirmPassword();
+
+    app(DisableTwoFactor::class)($user);
+
+    $fortress = Guardian::getCurrentOrDefaultFortress();
+    expect(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), $fortress))->toBeFalse();
+
+    Event::assertDispatched(TwoFactorDisabled::class);
+});
+
+test('the method can be given by its name', function () {
+    expect(TwoFactorPlugin::for(Fortress::make()->basic()->plugin(TwoFactorPlugin::make(method: 'email')))->getTwoFactorMethod())->toBe(TwoFactorMethod::Email);
+});
+
+test('a method that does not exist is told on configuring', function () {
+    $this->expectException(TwoFactorConfigurationException::class);
+    $this->expectExceptionMessage('[whatsapp]');
+
+    Fortress::make()->basic()->plugin(TwoFactorPlugin::make(method: 'whatsapp'));
+});
+
+test('enabling keeps this browser remembered', function () {
+    $user = $this->createUser();
+    $this->actingAs($user);
+    confirmPassword();
+    $recaller = Guardian::auth()->getRecallerName();
+    $this->app['request']->cookies->set($recaller, $user->getKey().'|old|hash');
+
+    $setup = app(PrepareTwoFactorSetup::class)($user);
+    app(EnableTwoFactor::class)($user, ['code' => app(Google2FA::class)->getCurrentOtp($setup['secret'])]);
+
+    expect(app('cookie')->queued($recaller)?->getValue() ?? '')->toContain('|'.$user->fresh()->remember_token.'|');
+});
+
+test('a setup left by another user is not offered', function () {
+    $left = $this->createUser();
+    TwoFactorPlugin::get()->startTwoFactorSetup(app(Totp::class)->generateSecret(), TwoFactorMethod::Totp, $left);
+
+    expect(app(TwoFactorSetupContext::class)->pendingSetup($this->createUser()))->toBeNull();
+    expect(app(TwoFactorSetupContext::class)->pendingSetup($left))->not->toBeNull();
+});
+
+test('logging in to set up two-factor drops a setup left in the browser', function () {
+    TwoFactorPlugin::get()->startTwoFactorSetup(app(Totp::class)->generateSecret(), TwoFactorMethod::Totp, $this->createUser());
+
+    TwoFactorPlugin::get()->startPendingTwoFactorSetup($this->createUser());
+
+    expect(TwoFactorPlugin::get()->getTwoFactorSetupSession())->toBeNull();
+});
+
+test('recovery codes are not made without two-factor', function () {
+    Event::fake([TwoFactorRecoveryCodesRegenerated::class]);
+    $user = $this->createUser();
+    $this->actingAs($user);
+    confirmPassword();
+
+    expect(app(RegenerateTwoFactorRecoveryCodes::class)($user))->toBe([]);
+    Event::assertNotDispatched(TwoFactorRecoveryCodesRegenerated::class);
+});
+
+test('the Livewire page tells why two-factor cannot be disabled', function () {
+    TwoFactorPlugin::get()->configure(requireSetupOnLogin: true);
+    $user = enableTwoFactorFor($this->createUser());
+    $this->actingAs($user);
+    confirmPassword();
+
+    Livewire::test(TwoFactorSetup::class)->call('disable');
+
+    expect([session('status'), session('status_type')])->toBe([TwoFactorSetupException::requiredByFortress()->getMessage(), 'danger']);
+})->group('livewire');
+
+test('the Livewire page shows the recovery codes once', function () {
+    $user = enableTwoFactorFor($this->createUser());
+    $this->actingAs($user);
+    confirmPassword();
+
+    $page = Livewire::test(TwoFactorSetup::class)->call('regenerateRecoveryCodes');
+    expect($page->get('recoveryCodes'))->toHaveCount(8);
+
+    $page->call('revokeAllTrustedDevices');
+    expect($page->get('recoveryCodes'))->toBe([]);
+})->group('livewire');
+
+test('disabling without two-factor tells nobody', function () {
+    Event::fake([TwoFactorDisabled::class, AccountEventRecorded::class]);
+    $user = $this->createUser();
+    $this->actingAs($user);
+    confirmPassword();
+
+    app(DisableTwoFactor::class)($user);
+
+    Event::assertNotDispatched(TwoFactorDisabled::class);
+    Event::assertNotDispatched(AccountEventRecorded::class);
+});
+
+test('regenerate recovery codes returns a fresh set', function () {
+    Event::fake([TwoFactorRecoveryCodesRegenerated::class]);
+
+    $user = enableTwoFactorFor($this->createUser());
+    $this->actingAs($user);
+    confirmPassword();
+
+    $codes = app(RegenerateTwoFactorRecoveryCodes::class)($user);
+
+    expect($codes)->toHaveCount(8);
+
+    Event::assertDispatched(TwoFactorRecoveryCodesRegenerated::class);
+});
+
+test('regenerate recovery codes requires a recently confirmed password', function () {
+    $user = enableTwoFactorFor($this->createUser());
+    $this->actingAs($user);
+
+    $this->expectException(PasswordConfirmationException::class);
+    $this->expectExceptionMessage(TwoFactorPasswordConfirmationException::requiredForRegeneratingRecoveryCodes()->getMessage());
+
+    app(RegenerateTwoFactorRecoveryCodes::class)($user);
+});
+
+test('the code that enabled two-factor cannot answer the challenge', function () {
+    $user = $this->createUser();
+    $this->actingAs($user);
+    confirmPassword();
+
+    $setup = app(PrepareTwoFactorSetup::class)($user);
+    $code = app(Google2FA::class)->getCurrentOtp($setup['secret']);
+    app(EnableTwoFactor::class)($user, ['code' => $code]);
+
+    $result = app(TwoFactorChallengeVerifier::class)->verify($user->fresh(), Guardian::getCurrentOrDefaultFortress(), $code);
+
+    expect($result->isValid())->toBeFalse();
+});
+
+test('a pending login cannot prepare setup once two-factor is enabled', function () {
+    $user = enableTwoFactorFor($this->createUser());
+
+    $this->expectException(TwoFactorSetupException::class);
+    $this->expectExceptionMessage(TwoFactorSetupException::alreadyEnabled()->getMessage());
+
+    app(PrepareTwoFactorSetup::class)($user);
+});
+
+test('a pending login cannot replace a secret enabled meanwhile', function () {
+    $user = enableTwoFactorFor($this->createUser());
+    $secret = app(TwoFactorUser::class)->getTwoFactorSecret($user, Guardian::getCurrentOrDefaultFortress());
+    TwoFactorPlugin::get()->startTwoFactorSetup($pendingSecret = app(Totp::class)->generateSecret(), TwoFactorMethod::Totp);
+
+    try {
+        app(EnableTwoFactor::class)($user, ['code' => $this->nextOtp($pendingSecret)]);
+        $this->fail('The pending setup replaced the enabled secret.');
+    } catch (TwoFactorSetupException) {
+        // expected
+    }
+
+    expect(app(TwoFactorUser::class)->getTwoFactorSecret($user->fresh(), Guardian::getCurrentOrDefaultFortress()))->toBe($secret);
+    expect(Guardian::isAuthenticated())->toBeFalse();
+});
+
+test('users who cannot access the fortress are forbidden from mounting setup', function () {
+    $user = $this->createUser(['can_access' => false]);
+    $this->actingAs($user);
+    Guardian::markPasswordConfirmed();
+
+    Livewire::test(TwoFactorSetup::class)->assertForbidden();
+})->group('livewire');
+
+test('enable itself requires a recently confirmed password', function () {
+    // EnableTwoFactor's own guard, without PrepareTwoFactorSetup throwing first.
+    $user = $this->createUser();
+    $this->actingAs($user);
+
+    $this->expectException(PasswordConfirmationException::class);
+    $this->expectExceptionMessage(TwoFactorPasswordConfirmationException::requiredForEnablingTwoFactor()->getMessage());
+
+    app(EnableTwoFactor::class)($user, ['code' => '123456']);
+});
+
+it('throws when the TOTP account label cannot be resolved', function () {
+    // Only a custom Totp binding can return a blank label: simulated with a partial mock.
+    $totp = Mockery::mock(Totp::class)->makePartial();
+    $totp->shouldReceive('resolveAccountLabel')->andReturn('');
+    $this->app->instance(Totp::class, $totp);
+
+    $user = $this->createUser();
+    $this->actingAs($user);
+    Guardian::markPasswordConfirmed();
+    TwoFactorPlugin::get()->startTwoFactorSetup('JBSWY3DPEHPK3PXP', user: $user);
+
+    try {
+        app(PrepareTwoFactorSetup::class)($user);
+        $this->fail('The setup was prepared.');
+    } catch (TwoFactorSetupException $exception) {
+        expect($exception->getMessage())->toBe(TwoFactorSetupException::invalidAccountLabel()->getMessage());
+    }
+
+    // Refused before anything changed: the setup in progress is kept.
+    expect(TwoFactorPlugin::get()->getTwoFactorSetupSession($user)['secret'])->toBe('JBSWY3DPEHPK3PXP');
+});
+
+test('preparing setup for a delivery based method sends a code', function () {
+    Notification::fake();
+
+    $user = $this->createUser();
+    $this->actingAs($user);
+    Guardian::markPasswordConfirmed();
+
+    app(PrepareTwoFactorSetup::class)($user, TwoFactorMethod::Email);
+
+    Notification::assertSentOnDemand(TwoFactorCodeNotification::class);
+});
+
+test('a user that is not an eloquent model cannot set it up', function () {
+    $this->expectException(TwoFactorSetupException::class);
+    $this->expectExceptionMessage(TwoFactorSetupException::unsupportedUser()->getMessage());
+
+    app(PrepareTwoFactorSetup::class)(new NonModelTwoFactorUser);
+});
+
+test('the window of the codes sent is at least a second', function () {
+    $this->expectException(TwoFactorConfigurationException::class);
+    $this->expectExceptionMessage('counts the two-factor codes sent over [0] seconds');
+
+    TwoFactorPlugin::get()->configure(twoFactorSetupResendDecaySeconds: 0);
+});

@@ -4,7 +4,7 @@ namespace Datalogix\GuardianTwoFactor\Framework\Inertia\Controllers;
 
 use Datalogix\Guardian\Framework\Inertia\Controllers\PageController;
 use Datalogix\Guardian\Guardian;
-use Datalogix\Guardian\Response\Redirector;
+use Datalogix\Guardian\Support\Routing\Redirector;
 use Datalogix\GuardianTwoFactor\Actions\ConfirmTwoFactorChallenge as ConfirmTwoFactorChallengeAction;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Http\Request;
@@ -37,11 +37,14 @@ class TwoFactorChallengeController extends PageController
     {
         return [
             'method' => TwoFactorPlugin::get()->getPendingTwoFactorChallengeMethod()->value,
-            'canRememberDevice' => TwoFactorPlugin::get()->shouldRememberTwoFactorDevice(),
+            'canRememberDevice' => TwoFactorPlugin::get()->shouldRememberTwoFactorOnDevice(),
             'rememberDeviceDays' => TwoFactorPlugin::get()->getTwoFactorRememberForDays(),
         ];
     }
 
+    /**
+     * @return mixed
+     */
     public function submit(Request $request)
     {
         $action = app(ConfirmTwoFactorChallengeAction::class);
@@ -50,11 +53,14 @@ class TwoFactorChallengeController extends PageController
         $result = $action($data);
 
         return $this->respond(
-            Guardian::respondToAuthenticationFlow($result, Guardian::getLoginFeature()->getResponse()),
+            $result->toResponse(Guardian::getLoginFeature()->getResponse()),
             $request,
         );
     }
 
+    /**
+     * @return mixed
+     */
     public function resend()
     {
         TwoFactorPlugin::get()->resendPendingTwoFactorChallengeCode();
