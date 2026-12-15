@@ -17,7 +17,7 @@ class TwoFactorCodeNotification extends Notification implements ShouldBeEncrypte
     use QueuesTwoFactorCode;
 
     public function __construct(
-        public readonly string $code,
+        public string $code,
         protected string $context,
     ) {
         $this->queueTwoFactorCode();

@@ -18,7 +18,7 @@ class TwoFactorSmsCodeNotification extends Notification implements ShouldBeEncry
     private static ?string $messageClass = null;
 
     public function __construct(
-        public readonly string $code,
+        public string $code,
         protected string $context,
     ) {
         $this->queueTwoFactorCode();
