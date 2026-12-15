@@ -1,12 +1,12 @@
 # Laravel Guardian Two-Factor
 
-> Two-factor authentication for [Laravel Guardian](https://github.com/datalogix/laravel-guardian): authenticator app, e-mail or SMS codes, recovery codes and trusted devices.
+> A second factor for [Laravel Guardian](https://github.com/datalogix/laravel-guardian): authenticator app, e-mail or SMS codes, recovery codes and trusted devices.
 
 ```bash
 composer require datalogix/laravel-guardian-two-factor
 ```
 
-Installation, options and pages: **[docs](docs/two-factor.md)**
+Documentation: **[docs](docs/two-factor.md)**
 
 ## Testing
 
