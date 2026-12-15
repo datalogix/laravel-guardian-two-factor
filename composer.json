@@ -40,7 +40,6 @@
         "rector/rector": "^2.8"
     },
     "suggest": {
-        "datalogix/laravel-guardian-devices": "Required to tell the logins from a new device (DevicesPlugin).",
         "datalogix/tallkit": "Provides the <tk:> Blade components the bundled Livewire views are built with (^1.2).",
         "inertiajs/inertia-laravel": "Required to use the Inertia front-end (^2.0|^3.0).",
         "laravel/vonage-notification-channel": "Sends the SMS codes through Vonage, without sendSmsCodeUsing (^3.0).",
