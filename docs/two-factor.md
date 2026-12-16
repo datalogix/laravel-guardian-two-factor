@@ -19,6 +19,7 @@ Fortress::make()->product()->default()->plugin(TwoFactorPlugin::make());
 
 - The setup page needs the [password confirmation](https://github.com/datalogix/laravel-guardian/blob/main/docs/passwords.md#password-confirmation) of the fortress, which every preset has: turning two-factor on or off and making new recovery codes ask for the password first. Without it, a `PasswordConfirmationConfigurationException` is thrown.
 - The setup page needs the challenge: `twoFactorChallenge: false` with the setup on throws a `TwoFactorConfigurationException`.
+- `method: 'email'` can't be combined with [logging in by e-mail](#e-mail): it throws a `TwoFactorConfigurationException`.
 - Users must be Eloquent models: the setup is refused for any other.
 - Add `two_factor_secret` and `two_factor_recovery_codes` to the `$hidden` of your user models.
 - Laravel Fortify uses the same column names with another format: if you use it, change them in `guardian-two-factor.columns` before migrating.
@@ -43,7 +44,9 @@ Codes sent by e-mail or SMS have 6 digits, work once and are dropped after 5 wro
 
 ### E-mail
 
-Codes go by `TwoFactorCodeNotification` to the address of the user, so the users table needs an `email` column. `sendEmailCodeUsing` sends them your own way instead. Don't combine it with [logging in by e-mail](https://github.com/datalogix/laravel-guardian-email-login/blob/main/docs/email-login.md): whoever reads the inbox would pass both factors.
+Codes go by `TwoFactorCodeNotification` to the address of the user, so the users table needs an `email` column. `sendEmailCodeUsing` sends them your own way instead.
+
+It can't be combined with [logging in by e-mail](https://github.com/datalogix/laravel-guardian-email-login/blob/main/docs/email-login.md), as whoever reads the inbox would pass both factors: a fortress with both throws a `TwoFactorConfigurationException`. Only the `method` option is checked: users who set up e-mail codes before keep them, so have them set up another method before adding the e-mail login.
 
 ### SMS
 
@@ -62,18 +65,20 @@ TwoFactorPlugin::make(
 
 ## Limits
 
-| What                          | Limit                                                              | Turned off with                              |
-| ----------------------------- | ------------------------------------------------------------------ | -------------------------------------------- |
-| Codes tried at the challenge  | 5 a minute per account, and 20 wrong ones a day in all fortresses  | `twoFactorChallengeMaxAttempts: false`       |
-| Each action of the setup page | 5 a minute per account                                             | `twoFactorSetupMaxAttempts: false`           |
-| Codes sent on logging in      | 3 every 5 minutes and 10 a day per account                         | `twoFactorChallengeResendMaxAttempts: false` |
-| Codes sent on setting it up   | The same per account and per number, and 30 every 5 minutes per IP | `twoFactorSetupResendMaxAttempts: false`     |
+| What                          | Limit                                                                    | Turned off with                              |
+| ----------------------------- | ------------------------------------------------------------------------ | -------------------------------------------- |
+| Codes tried at the challenge  | 5 a minute per account and IP, and 20 wrong ones a day in all fortresses | `twoFactorChallengeMaxAttempts: false`       |
+| Each action of the setup page | 5 a minute per account                                                   | `twoFactorSetupMaxAttempts: false`           |
+| Codes sent on logging in      | 3 every 5 minutes and 10 a day per account                               | `twoFactorChallengeResendMaxAttempts: false` |
+| Codes sent on setting it up   | The same per account and per number, and 30 every 5 minutes per IP       | `twoFactorSetupResendMaxAttempts: false`     |
 
-Reaching the limit of the challenge records the `locked_out` [account event](https://github.com/datalogix/laravel-guardian/blob/main/docs/users.md#account-events) of Guardian. The daily limits are fixed. An authenticator code is never accepted twice, not even in another fortress.
+Reaching the limit of the challenge records the `locked_out` [account event](https://github.com/datalogix/laravel-guardian/blob/main/docs/users.md#account-events) of Guardian. The daily limits are fixed. At the challenge, the minute counts per IP, so someone with the password trying from elsewhere doesn't lock the owner out; the day counts only the 6-digit codes, whatever the IP, so once someone uses it up the owner still logs in with a [recovery code](#recovery-codes). An authenticator code is never accepted twice, not even in another fortress.
 
 ## Recovery codes
 
-Turning two-factor on makes 8 recovery codes, shown once. Each works once at the challenge, in place of a code. Users make new ones on the setup page, which replaces the old ones.
+Turning two-factor on makes 8 recovery codes, shown once. Each works once at the challenge, in place of a code, even past the [limit of the day](#limits). Users make new ones on the setup page, which replaces the old ones.
+
+Until shown, the recovery codes and the secret of a started setup are kept encrypted in the session: one that can't be decrypted, like after a new `APP_KEY`, isn't shown, and the setup starts over.
 
 ## Trusted devices
 
@@ -121,7 +126,7 @@ Implement these contracts on the user model. With both of a pair, the migration 
 | Option                                      | Default |                                                                                                                                                             |
 | ------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `twoFactorChallenge`, `twoFactorChallenge*` | `true`  | The challenge page; its prefix takes [the options of a page](https://github.com/datalogix/laravel-guardian/blob/main/docs/plugins.md#the-options-of-a-page) |
-| `twoFactorChallengeMaxAttempts`             | `5`     | Codes tried a minute per account, or `false` (see [limits](#limits))                                                                                        |
+| `twoFactorChallengeMaxAttempts`             | `5`     | Codes tried a minute per account and IP, or `false` (see [limits](#limits))                                                                                 |
 | `twoFactorSetup`, `twoFactorSetup*`         | `true`  | The setup page, with the same options; on only with the challenge                                                                                           |
 | `twoFactorSetupMaxAttempts`                 | `5`     | Each action of the setup page, a minute per account, or `false`                                                                                             |
 | `method`                                    | `totp`  | `totp`, `email` or `sms`, for new setups ([methods](#methods))                                                                                              |

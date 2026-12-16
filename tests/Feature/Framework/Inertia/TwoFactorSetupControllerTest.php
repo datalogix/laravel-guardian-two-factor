@@ -2,12 +2,15 @@
 
 namespace Datalogix\GuardianTwoFactor\Tests\Feature\Framework\Inertia;
 
+use Closure;
 use Datalogix\Guardian\Fortress;
 use Datalogix\Guardian\Guardian;
+use Datalogix\GuardianTwoFactor\Framework\Inertia\Controllers\TwoFactorSetupController;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TrustedDevices;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
 use Datalogix\GuardianTwoFactor\Tests\Concerns\LogsInForTheInertiaSetup;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Hash;
 use PragmaRX\Google2FA\Google2FA;
 
@@ -98,6 +101,31 @@ test('enable activates two-factor and shows the recovery codes once', function (
     ]);
     expect($page->json('props.recoveryCodes'))->toHaveCount(8);
 });
+
+test('the recovery codes are kept encrypted in the session until shown', function () {
+    $this->loginUser();
+    enableTwoFactor();
+
+    $flashed = session(TwoFactorSetupController::RECOVERY_CODES_FLASH);
+    $codes = $this->inertiaGet('/two-factor/setup')->json('props.recoveryCodes');
+
+    expect($flashed)->toBeString();
+    expect($codes)->toHaveCount(8);
+    expect($flashed)->not->toContain($codes[0]);
+    expect(json_decode(Crypt::decryptString($flashed), true))->toBe($codes);
+});
+
+test('recovery codes that cannot be read from the session are not shown', function (Closure $flashed) {
+    $this->loginUser();
+
+    $page = $this->withSession([TwoFactorSetupController::RECOVERY_CODES_FLASH => $flashed()])->inertiaGet('/two-factor/setup');
+
+    expect($page->json('props.recoveryCodes'))->toBe([]);
+})->with([
+    'in the clear' => [fn () => ['plain-code']],
+    'not encrypted with the key' => [fn () => 'not-encrypted'],
+    'not a list' => [fn () => Crypt::encryptString('"plain-code"')],
+]);
 
 test('enable rejects an invalid code', function () {
     $this->loginUser();

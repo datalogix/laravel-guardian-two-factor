@@ -9,6 +9,8 @@ use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\Concerns\UpdatesSessionState;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Support\Facades\Crypt;
 
 class TwoFactorSessionManager
 {
@@ -41,11 +43,14 @@ class TwoFactorSessionManager
         $this->state->forget(TwoFactorPlugin::for($fortress)->getTwoFactorChallengeSessionKey());
     }
 
+    /**
+     * The secret is kept encrypted: the session store may not be, and the secret is all an authenticator app needs.
+     */
     public function startSetup(Fortress $fortress, string $secret, TwoFactorMethod $method, mixed $userId = null, ?string $phone = null): void
     {
         $this->state->start(TwoFactorPlugin::for($fortress)->getTwoFactorSetupSessionKey(), [
             'user_id' => $userId,
-            'secret' => $secret,
+            'secret' => Crypt::encryptString($secret),
             'method' => $method->value,
             'phone' => $phone,
         ]);
@@ -56,7 +61,20 @@ class TwoFactorSessionManager
      */
     public function getSetup(Fortress $fortress): ?array
     {
-        return $this->state->getUnexpired(TwoFactorPlugin::for($fortress)->getTwoFactorSetupSessionKey(), TwoFactorPlugin::for($fortress)->getTwoFactorSetupExpireSeconds());
+        $setup = $this->state->getUnexpired(TwoFactorPlugin::for($fortress)->getTwoFactorSetupSessionKey(), TwoFactorPlugin::for($fortress)->getTwoFactorSetupExpireSeconds());
+
+        if ($setup === null) {
+            return null;
+        }
+
+        // A secret that can't be decrypted, like one kept before the key changed, ends the setup: it starts over.
+        try {
+            return [...$setup, 'secret' => Crypt::decryptString(is_string($setup['secret'] ?? null) ? $setup['secret'] : '')];
+        } catch (DecryptException) {
+            $this->clearSetup($fortress);
+
+            return null;
+        }
     }
 
     public function clearSetup(Fortress $fortress): void

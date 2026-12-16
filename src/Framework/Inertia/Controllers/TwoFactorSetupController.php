@@ -15,8 +15,10 @@ use Datalogix\GuardianTwoFactor\Enums\TwoFactorMethod;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSetupContext;
 use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorUser;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 
 class TwoFactorSetupController extends PageController
 {
@@ -73,7 +75,7 @@ class TwoFactorSetupController extends PageController
             'qrSvg' => $forApp ? $pending['qrSvg'] : null,
             'canManageRecoveryCodes' => $state['canManageRecoveryCodes'],
             'recoveryCodesCount' => $state['recoveryCodesCount'],
-            'recoveryCodes' => session(self::RECOVERY_CODES_FLASH) ?? [],
+            'recoveryCodes' => $this->flashedRecoveryCodes(),
             'trustedDevices' => $this->trustedDevices($state['trustedDevices']),
             'asksForPhone' => TwoFactorPlugin::get()->asksForTwoFactorPhone() && $this->setup()->method() === TwoFactorMethod::Sms,
             'phone' => $this->setup()->phoneToFill($user),
@@ -144,7 +146,7 @@ class TwoFactorSetupController extends PageController
             return $this->setup()->redirectToPasswordConfirmation($exception);
         }
 
-        session()->flash(self::RECOVERY_CODES_FLASH, $recoveryCodes);
+        $this->flashRecoveryCodes($recoveryCodes);
 
         return back();
     }
@@ -202,7 +204,7 @@ class TwoFactorSetupController extends PageController
             return $this->setup()->redirectToPasswordConfirmation($exception);
         }
 
-        session()->flash(self::RECOVERY_CODES_FLASH, $recoveryCodes);
+        $this->flashRecoveryCodes($recoveryCodes);
 
         return back();
     }
@@ -234,6 +236,38 @@ class TwoFactorSetupController extends PageController
         }
 
         return back();
+    }
+
+    /**
+     * Encrypted: the session store may not be, and the codes stay in it until the next request.
+     *
+     * @param  list<string>  $recoveryCodes
+     */
+    protected function flashRecoveryCodes(array $recoveryCodes): void
+    {
+        session()->flash(self::RECOVERY_CODES_FLASH, Crypt::encryptString((string) json_encode($recoveryCodes)));
+    }
+
+    /**
+     * None when they can't be decrypted: the user makes new ones.
+     *
+     * @return list<string>
+     */
+    protected function flashedRecoveryCodes(): array
+    {
+        $flashed = session(self::RECOVERY_CODES_FLASH);
+
+        if (! is_string($flashed)) {
+            return [];
+        }
+
+        try {
+            $recoveryCodes = json_decode(Crypt::decryptString($flashed), true);
+        } catch (DecryptException) {
+            return [];
+        }
+
+        return is_array($recoveryCodes) ? array_values(array_filter($recoveryCodes, is_string(...))) : [];
     }
 
     protected function setup(): TwoFactorSetupContext

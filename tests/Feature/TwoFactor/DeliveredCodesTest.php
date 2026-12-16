@@ -40,6 +40,14 @@ function wrong(string $code): string
     return str_pad((string) (((int) $code + 1) % 1000000), 6, '0', STR_PAD_LEFT);
 }
 
+/**
+ * The limit per minute is per IP address: changing it every few attempts keeps under it, as someone with many would.
+ */
+function fromAnotherAddressEvery5Attempts(int $attempt): void
+{
+    request()->server->set('REMOTE_ADDR', '10.0.'.intdiv($attempt, 5 * 250).'.'.(intdiv($attempt, 5) % 250 + 1));
+}
+
 test('the code that was sent logs the user in', function () {
     $code = $this->inAChallenge($this->userWithEmailTwoFactor());
 
@@ -138,19 +146,18 @@ test('enabling by email takes the code that was sent only', function () {
     expect(app(TwoFactorUser::class)->hasTwoFactorEnabled($user->fresh(), Guardian::getCurrentOrDefaultFortress()))->toBeTrue();
 });
 
-test('wrong codes are capped for the day whatever the limit per minute', function () {
+test('wrong codes are capped for the day whatever the IP address', function () {
     $user = $this->userWithEmailTwoFactor();
+    $code = $this->inAChallenge($user);
 
     for ($i = 0; $i < ConfirmTwoFactorChallenge::DAILY_MAX_ATTEMPTS; $i++) {
-        // A fresh code every few guesses, as someone with the password could ask for.
-        $code = $i % DeliveredCodes::MAX_WRONG_ATTEMPTS === 0 ? $this->inAChallenge($user) : $code;
+        fromAnotherAddressEvery5Attempts($i);
 
         expect($this->answer(wrong($code)))->toBeInstanceOf(TwoFactorChallengeException::class);
-        $this->travel(61)->seconds();
     }
 
-    $code = $this->inAChallenge($user);
-    $answer = $this->answer($code);
+    request()->server->set('REMOTE_ADDR', '10.1.0.1');
+    $answer = $this->answer($this->inAChallenge($user));
 
     expect($answer)->toBeInstanceOf(TwoFactorChallengeException::class);
     expect($answer->getMessage())->toContain('Too many login attempts');
@@ -158,15 +165,16 @@ test('wrong codes are capped for the day whatever the limit per minute', functio
 
 test('the wrong codes of the day count in every fortress of the user', function () {
     $user = $this->userWithEmailTwoFactor();
+    $code = $this->inAChallenge($user);
 
     for ($i = 0; $i < ConfirmTwoFactorChallenge::DAILY_MAX_ATTEMPTS; $i++) {
-        $code = $i % DeliveredCodes::MAX_WRONG_ATTEMPTS === 0 ? $this->inAChallenge($user) : $code;
+        fromAnotherAddressEvery5Attempts($i);
         $this->answer(wrong($code));
-        $this->travel(61)->seconds();
     }
 
     // The admin fortress reads the same secret: it gives no new guesses for the day.
     Guardian::setCurrentFortress(Guardian::getFortress('admin'));
+    request()->server->set('REMOTE_ADDR', '10.1.0.1');
     $answer = $this->answer($this->inAChallenge($user));
 
     expect($answer)->toBeInstanceOf(TwoFactorChallengeException::class);
@@ -175,23 +183,24 @@ test('the wrong codes of the day count in every fortress of the user', function 
 
 test('a success does not forgive the wrong codes of the day', function () {
     $user = $this->userWithEmailTwoFactor();
+    $code = $this->inAChallenge($user);
 
     for ($i = 0; $i < ConfirmTwoFactorChallenge::DAILY_MAX_ATTEMPTS - 1; $i++) {
-        $code = $i % DeliveredCodes::MAX_WRONG_ATTEMPTS === 0 ? $this->inAChallenge($user) : $code;
+        fromAnotherAddressEvery5Attempts($i);
         $this->answer(wrong($code));
-        $this->travel(61)->seconds();
     }
 
+    request()->server->set('REMOTE_ADDR', '10.1.0.1');
     expect($this->answer($this->inAChallenge($user)))->toEqual(PostAuthenticationFlowResult::authenticated());
     $this->app['auth']->guard()->logout();
 
-    // Past the limit on sending codes, which is not what this is about.
-    $this->travel(301)->seconds();
     $code = $this->inAChallenge($user);
 
     // The last wrong code of the day: the success before it neither counted nor started the day over.
     expect($this->answer(wrong($code)))->toBeInstanceOf(TwoFactorChallengeException::class);
-    $this->travel(61)->seconds();
+
+    // Past the limit on sending codes, which is not what this is about.
+    $this->travel(301)->seconds();
     expect($this->answer($this->inAChallenge($user))->getMessage())->toContain('Too many login attempts');
 });
 

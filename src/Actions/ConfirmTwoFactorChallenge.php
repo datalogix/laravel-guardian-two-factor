@@ -45,9 +45,15 @@ class ConfirmTwoFactorChallenge
 
         $fortress = Guardian::getCurrentOrDefaultFortress();
         $userKey = (string) ($challenge['user_id'] ?? null);
-        $throttleKey = $this->throttleKey($userKey, includeIp: false);
+        $code = (string) ($data['code'] ?? '');
+        // Per IP as well: whoever knows the password, trying from elsewhere, does not lock the owner out for the minute.
+        $throttleKey = $this->throttleKey($userKey);
         $maxAttempts = TwoFactorPlugin::get()->getTwoFactorChallengeFeature()->getMaxAttempts();
-        $dailyMaxAttempts = $this->shouldThrottle($maxAttempts) ? static::DAILY_MAX_ATTEMPTS : false;
+        // The day caps the guesses at a 6-digit code whatever the IP, as each address gets a minute of its own: high
+        // enough not to lock the owner out easily, low enough that guessing stays hopeless (a 1 in ~3,300 chance a day
+        // for an authenticator code). A recovery code can't be guessed, so it isn't capped: the owner still gets in
+        // once someone used up the day.
+        $dailyMaxAttempts = $this->shouldThrottle($maxAttempts) && $this->couldBeAOneTimeCode($code) ? static::DAILY_MAX_ATTEMPTS : false;
 
         $onLockout = function (int $seconds, bool $started): void {
             $user = TwoFactorPlugin::get()->getPendingTwoFactorChallengeUser();
@@ -87,7 +93,6 @@ class ConfirmTwoFactorChallenge
             throw TwoFactorChallengeException::notPending();
         }
 
-        $code = (string) ($data['code'] ?? '');
         $verification = $this->timeboxedVerify($user, $fortress, $code);
         $usedRecoveryCode = $verification->usedRecoveryCode();
 
@@ -146,6 +151,15 @@ class ConfirmTwoFactorChallenge
             'code' => ['required', 'string', 'max:64'],
             'remember_device' => ['nullable', 'boolean'],
         ];
+    }
+
+    /**
+     * Whether the code has the shape of an authenticator code or of one sent by e-mail or SMS, which the day caps;
+     * anything else can only pass as a recovery code.
+     */
+    protected function couldBeAOneTimeCode(string $code): bool
+    {
+        return preg_match('/^\d{6}$/', (string) preg_replace('/\s+/', '', $code)) === 1;
     }
 
     /**
