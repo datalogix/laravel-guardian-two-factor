@@ -190,6 +190,87 @@ test('challenge is rate limited', function () {
     }
 });
 
+/**
+ * The code given from a new IP address every few attempts, as someone with many would, keeping under the limit per minute.
+ */
+function answerFromManyAddresses(string $code, int $times): void
+{
+    for ($i = 0; $i < $times; $i++) {
+        request()->server->set('REMOTE_ADDR', '10.0.'.intdiv($i, 5 * 250).'.'.(intdiv($i, 5) % 250 + 1));
+
+        try {
+            app(ConfirmTwoFactorChallenge::class)(['code' => $code]);
+        } catch (TwoFactorChallengeException) {
+            // expected
+        }
+    }
+
+    request()->server->set('REMOTE_ADDR', '192.168.0.1');
+}
+
+test('the limit per minute does not lock out the owner from another IP address', function () {
+    [$user, $secret] = createUserWithTwoFactor();
+    app(Login::class)(['identifier' => $user->email, 'password' => 'secret123']);
+    request()->server->set('REMOTE_ADDR', '10.0.0.1');
+
+    for ($i = 0; $i < TwoFactorPlugin::get()->getTwoFactorChallengeFeature()->getMaxAttempts(); $i++) {
+        try {
+            app(ConfirmTwoFactorChallenge::class)(['code' => '000000']);
+        } catch (TwoFactorChallengeException) {
+            // expected
+        }
+    }
+
+    try {
+        app(ConfirmTwoFactorChallenge::class)(['code' => $this->nextOtp($secret)]);
+        $this->fail('A code was accepted past the limit per minute.');
+    } catch (TwoFactorChallengeException $exception) {
+        expect($exception->getMessage())->toContain('Too many login attempts');
+    }
+
+    request()->server->set('REMOTE_ADDR', '10.0.0.2');
+
+    expect(app(ConfirmTwoFactorChallenge::class)(['code' => $this->nextOtp($secret)]))->toEqual(PostAuthenticationFlowResult::authenticated());
+});
+
+test('a recovery code passes once the wrong codes of the day are used up', function () {
+    [$user, $secret, $recoveryCodes] = createUserWithTwoFactor();
+    app(Login::class)(['identifier' => $user->email, 'password' => 'secret123']);
+
+    answerFromManyAddresses('000000', ConfirmTwoFactorChallenge::DAILY_MAX_ATTEMPTS);
+
+    try {
+        app(ConfirmTwoFactorChallenge::class)(['code' => $this->nextOtp($secret)]);
+        $this->fail('A code was accepted past the limit of the day.');
+    } catch (TwoFactorChallengeException $exception) {
+        expect($exception->getMessage())->toContain('Too many login attempts');
+    }
+
+    expect(app(ConfirmTwoFactorChallenge::class)(['code' => $recoveryCodes[0]]))->toEqual(PostAuthenticationFlowResult::authenticated());
+});
+
+test('guesses at a recovery code are limited per minute but not for the day', function () {
+    [$user, $secret, $recoveryCodes] = createUserWithTwoFactor();
+    app(Login::class)(['identifier' => $user->email, 'password' => 'secret123']);
+
+    answerFromManyAddresses(str_repeat('ab', 12), ConfirmTwoFactorChallenge::DAILY_MAX_ATTEMPTS + 1);
+
+    // The authenticator code still passes: guessing a recovery code used up nothing of the day.
+    expect(app(ConfirmTwoFactorChallenge::class)(['code' => $this->nextOtp($secret)]))->toEqual(PostAuthenticationFlowResult::authenticated());
+
+    app('auth')->guard()->logout();
+    app(Login::class)(['identifier' => $user->email, 'password' => 'secret123']);
+    request()->server->set('REMOTE_ADDR', '10.0.0.1');
+
+    // The address that tried 5 already this minute.
+    try {
+        app(ConfirmTwoFactorChallenge::class)(['code' => $recoveryCodes[0]]);
+        $this->fail('A recovery code was accepted past the limit per minute.');
+    } catch (TwoFactorChallengeException $exception) {
+        expect($exception->getMessage())->toContain('Too many login attempts');
+    }
+});
+
 test('the challenge page redirects to login and clears state for a deleted user', function () {
     $user = $this->createUser(['password' => Hash::make('secret123')]);
     $this->actingAs($user);

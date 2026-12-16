@@ -37,4 +37,13 @@ class TwoFactorConfigurationException extends ConfigurationException
             'Either turn the challenge on or turn the setup off too (`twoFactorSetup: false`).'
         );
     }
+
+    public static function emailWithEmailLogin(string $fortressId): self
+    {
+        return new self(
+            "The fortress [{$fortressId}] sends two-factor codes by e-mail and also lets users log in by e-mail, so ".
+            'whoever reads the inbox would pass both factors. Use another method (`method: \'totp\'` or `\'sms\'`) or '.
+            'remove the e-mail login plugin.'
+        );
+    }
 }

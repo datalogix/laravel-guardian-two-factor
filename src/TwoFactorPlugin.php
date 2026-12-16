@@ -146,6 +146,11 @@ class TwoFactorPlugin extends AbstractPlugin
         if ($this->getTwoFactorSetupFeature()->isEnabled()) {
             $fortress->ensurePasswordConfirmation('twoFactor');
         }
+
+        // By its id, without depending on the package: whoever reads the inbox would pass both factors.
+        if ($this->getTwoFactorMethod() === TwoFactorMethod::Email && $fortress->hasPlugin('email-login')) {
+            throw TwoFactorConfigurationException::emailWithEmailLogin($fortress->getId());
+        }
     }
 
     public function getTwoFactorFailuresAlert(): int|false

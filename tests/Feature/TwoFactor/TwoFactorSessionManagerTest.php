@@ -10,6 +10,7 @@ use Datalogix\GuardianTwoFactor\Support\TwoFactor\TwoFactorSessionManager;
 use Datalogix\GuardianTwoFactor\Tests\Concerns\ReadsTheCurrentFortress;
 use Datalogix\GuardianTwoFactor\TwoFactorPlugin;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Hash;
 
 use function Orchestra\Testbench\Pest\defineEnvironment;
@@ -48,6 +49,27 @@ test('setup lifecycle', function () {
     $this->sessions->clearSetup($this->fortress());
     expect($this->sessions->getSetup($this->fortress()))->toBeNull();
 });
+
+test('the secret of a setup is kept encrypted in the session', function () {
+    $this->sessions->startSetup($this->fortress(), 'secret-value', TwoFactorMethod::Totp);
+
+    $stored = session(TwoFactorPlugin::get()->getTwoFactorSetupSessionKey())['secret'];
+
+    expect($stored)->not->toContain('secret-value');
+    expect(Crypt::decryptString($stored))->toBe('secret-value');
+});
+
+test('a setup whose secret cannot be decrypted ends', function (mixed $secret) {
+    $key = TwoFactorPlugin::get()->getTwoFactorSetupSessionKey();
+    $this->sessions->startSetup($this->fortress(), 'secret-value', TwoFactorMethod::Totp);
+    session()->put($key, [...session($key), 'secret' => $secret]);
+
+    expect($this->sessions->getSetup($this->fortress()))->toBeNull();
+    expect(session()->has($key))->toBeFalse();
+})->with([
+    'in the clear' => ['secret-value'],
+    'missing' => [null],
+]);
 
 test('pending setup lifecycle', function () {
     $user = $this->createUser();
