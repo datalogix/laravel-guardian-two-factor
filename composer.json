@@ -22,7 +22,7 @@
     "require": {
         "php": "^8.2",
         "bacon/bacon-qr-code": "^3.0",
-        "datalogix/laravel-guardian": "^0.2",
+        "datalogix/laravel-guardian": "^0.2.1",
         "laravel/framework": "^12.71|^13.40",
         "pragmarx/google2fa": "^9.0"
     },
