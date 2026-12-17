@@ -108,7 +108,7 @@ enum TwoFactorAccountEvent: string implements SecurityEventType
 
     public function action(array $details, Fortress $fortress): ?array
     {
-        $url = TwoFactorPlugin::tryFor($fortress)?->getTwoFactorSetupUrl();
+        $url = TwoFactorPlugin::tryFor($fortress)?->getTwoFactorSetupFeature()->getEmailUrl();
 
         return $this->runsOutOfRecoveryCodes($details) && $url !== null
             ? ['label' => __('Generate new recovery codes'), 'url' => $url]
